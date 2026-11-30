@@ -23,11 +23,14 @@ globalThis.chrome = {
 };
 globalThis.fetch = async (url, options) => {
   calls++;
-  assert.equal(url, 'https://api.deepseek.com/chat/completions');
+  assert.equal(url, 'http://127.0.0.1:8765/translate');
   const body = JSON.parse(options.body);
-  assert.equal(typeof body.messages[1].content, 'string');
+  assert.equal(typeof body.text, 'string');
+  assert.equal(body.api_type, 'openai');
+  assert.equal(body.base_url, 'https://api.deepseek.com');
   assert.ok(!JSON.stringify(body).includes('旧术语'));
-  return { ok: status === 200, status, json: async () => ({ choices: [{ message: { content: '测试译文' }, finish_reason: 'stop' }] }) };
+  return { ok: status === 200, status, json: async () => status === 200
+    ? { translation: '测试译文' } : { detail: 'API Key 无效。' } };
 };
 await import('../background.js');
 const trusted = { url: 'chrome-extension://test/dashboard.html', tab: { id: 2 } };

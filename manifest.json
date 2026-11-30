@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "知译 · DeepSeek Translator",
+  "name": "EvoLingua",
   "version": "0.1.3",
   "description": "翻译当前可见的网页正文、导航和控件文字，支持悬浮球控制。",
   "permissions": [
@@ -9,7 +9,7 @@
     "storage"
   ],
   "host_permissions": [
-    "https://api.deepseek.com/*"
+    "http://127.0.0.1/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -17,7 +17,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "知译 · 翻译当前页面"
+    "default_title": "EvoLingua · 翻译当前页面"
   },
   "options_page": "dashboard.html",
   "content_security_policy": {

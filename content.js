@@ -1,10 +1,11 @@
+// 这个文件主要负责：读取网页文字、发送翻译请求、把译文显示回网页。
 (() => {
-  if (globalThis.__zhiyi) { globalThis.__zhiyi.show(); return; }
+  if (globalThis.__evolingua) { globalThis.__evolingua.show(); return; }
 
   const CANDIDATES = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,figcaption,dt,dd,div';
   const BLOCKS = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,div,section,article,ul,ol,dl,table';
   const NON_CONTENT = [
-    '[data-zhiyi]', '#zhiyi-toolbar', 'script', 'style', 'noscript', 'template',
+    '[data-evolingua]', '#evolingua-toolbar', 'script', 'style', 'noscript', 'template',
     'iframe', 'svg', 'math', 'canvas', 'pre', 'code', 'form', 'fieldset', 'label',
     'input', 'textarea', 'select', 'option', 'optgroup', 'datalist', 'button',
     'nav', 'header', 'footer', 'aside', '[hidden]', '[inert]', '[aria-hidden="true"]',
@@ -16,12 +17,12 @@
   ].join(',');
   const CONTROLS = 'form,fieldset,label,input,textarea,select,option,optgroup,datalist,button,[contenteditable]:not([contenteditable="false"]),[role="listbox"],[role="combobox"],[role="button"],[role="checkbox"]';
   // UI text is translated in place; editable values and hidden option lists are never read.
-  const UI_NON_CONTENT = '[data-zhiyi],#zhiyi-toolbar,script,style,noscript,template,iframe,svg,math,canvas,pre,code,[hidden],[inert],[aria-hidden="true"],[translate="no"],.notranslate,[contenteditable]:not([contenteditable="false"])';
+  const UI_NON_CONTENT = '[data-evolingua],#evolingua-toolbar,script,style,noscript,template,iframe,svg,math,canvas,pre,code,[hidden],[inert],[aria-hidden="true"],[translate="no"],.notranslate,[contenteditable]:not([contenteditable="false"])';
   const uiEntries = new Map();
   let uiPending = [];
   const host = document.createElement('div');
-  host.id = 'zhiyi-toolbar';
-  host.dataset.zhiyi = 'toolbar';
+  host.id = 'evolingua-toolbar';
+  host.dataset.evolingua = 'toolbar';
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `<style>
     :host{all:initial}*{box-sizing:border-box}
@@ -31,13 +32,13 @@
     button:hover{background:#325942}p{margin:10px 0}
     #launcher{position:fixed;z-index:2147483647;right:22px;bottom:22px;width:48px;height:48px;margin:0;padding:0;border-radius:50%;border:1px solid #77aa91;background:#245b44;color:white;box-shadow:0 5px 20px #0003;font:700 19px system-ui;touch-action:none;cursor:grab;user-select:none}
     #launcher:active{cursor:grabbing}#launcher:focus-visible{outline:3px solid #a7d2b9;outline-offset:3px}[hidden]{display:none!important}
-  </style><aside><header><span>知译 <small>可见内容翻译</small></span><button id="close" aria-label="关闭控制条">×</button></header><p id="status" role="status">正在查找可见内容…</p><button id="pause">暂停</button><button id="toggle">仅译文</button><button id="restore">恢复原文</button></aside><button id="launcher" aria-label="展开或收起翻译面板" aria-expanded="true" title="点击展开或收起，拖动调整位置">译</button>`;
+  </style><aside><header><span>EvoLingua <small>可见内容翻译</small></span><button id="close" aria-label="关闭控制条">×</button></header><p id="status" role="status">正在查找可见内容…</p><button id="pause">暂停</button><button id="toggle">仅译文</button><button id="restore">恢复原文</button></aside><button id="launcher" aria-label="展开或收起翻译面板" aria-expanded="true" title="点击展开或收起，拖动调整位置">译</button>`;
   document.documentElement.append(host);
   const $ = selector => shadow.querySelector(selector);
   const sheet = document.createElement('style');
-  sheet.dataset.zhiyi = 'style';
+  sheet.dataset.evolingua = 'style';
   // Layout properties are fixed so host-page flex/grid rules cannot stretch the translation.
-  sheet.textContent = '[data-zhiyi="translation"]{display:block!important;position:static!important;float:none!important;clear:both!important;width:auto!important;min-width:0!important;max-width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;flex:0 0 auto!important;grid-area:auto!important;margin:8px 0 12px!important;padding:5px 0 5px 12px!important;border:0!important;border-left:2px solid #43a581!important;color:inherit!important;background:transparent!important;white-space:pre-wrap!important;overflow-wrap:anywhere!important;writing-mode:horizontal-tb!important;font:inherit!important;line-height:1.75!important;text-align:start!important}[data-zhiyi-hidden="true"]{display:none!important}';
+  sheet.textContent = '[data-evolingua="translation"]{display:block!important;position:static!important;float:none!important;clear:both!important;width:auto!important;min-width:0!important;max-width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;flex:0 0 auto!important;grid-area:auto!important;margin:8px 0 12px!important;padding:5px 0 5px 12px!important;border:0!important;border-left:2px solid #43a581!important;color:inherit!important;background:transparent!important;white-space:pre-wrap!important;overflow-wrap:anywhere!important;writing-mode:horizontal-tb!important;font:inherit!important;line-height:1.75!important;text-align:start!important}[data-evolingua-hidden="true"]{display:none!important}';
   document.documentElement.append(sheet);
 
   let paused = false, stopped = false, only = false, running = false;
@@ -50,7 +51,7 @@
     for (let current = element; current; current = current.parentElement) {
       if (current.matches(ui ? UI_NON_CONTENT : NON_CONTENT)) return true;
       const css = getComputedStyle(current);
-      const ownHidden = current.dataset.zhiyiHidden === 'true';
+      const ownHidden = current.dataset.evolinguaHidden === 'true';
       if ((!ownHidden && css.display === 'none') || css.contentVisibility === 'hidden' ||
           css.visibility === 'hidden' || css.visibility === 'collapse' || Number(css.opacity) === 0) return true;
     }
@@ -102,7 +103,7 @@
       if (!node.nodeValue.trim()) { parts.push(' '); continue; }
       if (!parent || hiddenByPage(parent)) continue;
       // Own source wrappers are hidden only in translation-only mode, not by the page.
-      if (!parent.closest('[data-zhiyi-hidden="true"]')) {
+      if (!parent.closest('[data-evolingua-hidden="true"]')) {
         const range = document.createRange();
         range.selectNodeContents(node);
         if (![...range.getClientRects()].some(rect => hasArea(clippedRect(rect, parent, false)))) continue;
@@ -112,12 +113,57 @@
     return parts.join('').replace(/\s+/g, ' ').trim();
   }
 
-  function eligible(element) {
+  function buildProseContext(element) {
+    const headings = 'h1,h2,h3,h4,h5,h6';
+    if (element.matches(headings)) return '';
+
+    const regions = 'section,article,main';
+    const region = element.closest(regions) || document.body;
+    let heading = null;
+    for (const candidate of region.querySelectorAll(headings)) {
+      if (candidate.closest('[data-evolingua],#evolingua-toolbar')) continue;
+      const candidateRegion = candidate.closest(regions) || document.body;
+      if (candidateRegion !== region) continue;
+      const position = candidate.compareDocumentPosition(element);
+      if (position & Node.DOCUMENT_POSITION_FOLLOWING) heading = candidate;
+    }
+
+    let context = '';
+    // Keep the structural boundary even when the heading is not visible.
+    if (heading && onScreen(heading) && !heading.querySelector(CONTROLS)) {
+      context = sourceText(heading).slice(0, 600);
+    }
+    const remaining = 600 - context.length - (context ? 1 : 0);
+    if (remaining <= 0) return context;
+
+    let previousText = '';
+    for (const candidate of region.querySelectorAll(CANDIDATES)) {
+      if (candidate === element || candidate.contains(element) || element.contains(candidate) ||
+          candidate.matches(headings)) continue;
+      const candidateRegion = candidate.closest(regions) || document.body;
+      if (candidateRegion !== region) continue;
+      if (!(candidate.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      if (heading && !(heading.compareDocumentPosition(candidate) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      if (!isProseBlock(candidate) || !onScreen(candidate)) continue;
+      const text = sourceText(candidate);
+      if (text) previousText = text;
+    }
+
+    // The end of the preceding paragraph is closest to the current paragraph.
+    const previous = previousText.slice(-remaining);
+    return context && previous ? context + '\n' + previous : context || previous;
+  }
+
+  function isProseBlock(element) {
     for (const record of uiEntries.values()) if (element.contains(record.target)) return false;
     if (hiddenByPage(element) || element.querySelector(CONTROLS)) return false;
     if (element.querySelector(BLOCKS)) return false;
     // Only insert into ordinary prose blocks. Never coerce flex/grid/contents containers.
-    if (!['block', 'list-item', 'table-cell', 'flow-root'].includes(getComputedStyle(element).display)) return false;
+    return ['block', 'list-item', 'table-cell', 'flow-root'].includes(getComputedStyle(element).display);
+  }
+
+  function eligible(element) {
+    if (!isProseBlock(element)) return false;
     const text = sourceText(element);
     return text.length >= 12 && text.length <= 4500 && /[a-zA-Z]{3}/.test(text);
   }
@@ -201,7 +247,7 @@
   }
 
   function reveal(record) {
-    for (const node of record.hidden) node.removeAttribute('data-zhiyi-hidden');
+    for (const node of record.hidden) node.removeAttribute('data-evolingua-hidden');
     for (const wrapper of record.wrappers) if (wrapper.parentNode) wrapper.replaceWith(...wrapper.childNodes);
     record.hidden = []; record.wrappers = [];
   }
@@ -212,10 +258,10 @@
         if (!node.nodeValue) continue;
         const wrapper = document.createElement('span');
         node.replaceWith(wrapper); wrapper.append(node);
-        wrapper.dataset.zhiyiHidden = 'true';
+        wrapper.dataset.evolinguaHidden = 'true';
         record.hidden.push(wrapper); record.wrappers.push(wrapper);
       } else if (node.nodeType === Node.ELEMENT_NODE && !hiddenByPage(node)) {
-        node.dataset.zhiyiHidden = 'true'; record.hidden.push(node);
+        node.dataset.evolinguaHidden = 'true'; record.hidden.push(node);
       }
     }
   }
@@ -224,8 +270,8 @@
   }
   function render(element, text, translation) {
     const record = { text, hidden: [], wrappers: [], box: document.createElement('span') };
-    record.box.dataset.zhiyi = 'translation';
-    record.box.className = 'zhiyi-translation';
+    record.box.dataset.evolingua = 'translation';
+    record.box.className = 'evolingua-translation';
     record.box.textContent = translation;
     element.append(record.box); entries.set(element, record);
     if (only) hideSource(element, record);
@@ -248,7 +294,7 @@
     pending = [];
     const proseHosts = new Set();
     for (const element of document.querySelectorAll(CANDIDATES)) {
-      if (element.closest('[data-zhiyi],#zhiyi-toolbar')) continue;
+      if (element.closest('[data-evolingua],#evolingua-toolbar')) continue;
       if (!observed.has(element)) { observed.add(element); viewportObserver.observe(element); }
       if (onScreen(element) && eligible(element) && !entries.has(element)) { pending.push(element); proseHosts.add(element); }
     }
@@ -269,13 +315,21 @@
       const element = pending.shift();
       // Recheck at send-time; scrolling may invalidate the pending queue.
       if (!onScreen(element) || !eligible(element) || entries.has(element)) continue;
+      const pageUrl = location.href;
       const text = sourceText(element);
+      const context = buildProseContext(element);
       try {
-        const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text });
+        const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text, context });
         if (!result?.ok) throw new Error(result?.error || '扩展连接中断，请重新加载扩展并刷新网页。');
         if (stopped) break;
         // Do not change layout off-screen if the user scrolled while awaiting the response.
-        if (!onScreen(element) || !eligible(element) || sourceText(element) !== text) continue;
+        if (!onScreen(element) || !eligible(element)) continue;
+        if (location.href !== pageUrl || sourceText(element) !== text ||
+            buildProseContext(element) !== context) {
+          // Re-scan even when only the SPA URL changed, without a DOM mutation.
+          schedule();
+          continue;
+        }
         render(element, text, result.translation);
         count++; consecutiveErrors = 0; progress();
       } catch (error) {
@@ -290,7 +344,7 @@
 
   function owned(node) {
     const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-    return !!element?.closest('[data-zhiyi],#zhiyi-toolbar');
+    return !!element?.closest('[data-evolingua],#evolingua-toolbar');
   }
   const mutations = new MutationObserver(records => {
     if (records.some(record => !owned(record.target) &&
@@ -362,8 +416,8 @@
     window.removeEventListener('resize', keepBallInBounds);
     for (const [element, record] of entries) forget(element, record);
     for (const record of uiEntries.values()) restoreUi(record);
-    observed.clear(); pending = []; uiPending = []; host.remove(); sheet.remove(); delete globalThis.__zhiyi;
+    observed.clear(); pending = []; uiPending = []; host.remove(); sheet.remove(); delete globalThis.__evolingua;
   };
-  globalThis.__zhiyi = { show() { setPanel(true); keepBallInBounds(); schedule(); } };
+  globalThis.__evolingua = { show() { setPanel(true); keepBallInBounds(); schedule(); } };
   scan();
 })();
