@@ -4,9 +4,11 @@ import logging
 import re
 import sqlite3
 from contextlib import asynccontextmanager
+from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -104,6 +106,51 @@ def clear_cache(request: Request):
     return Response(status_code=204)
 
 
+def _model_error_details(error):
+    # SDKs wrap transport errors; inspect explicit causes without logging their contents.
+    causes = []
+    current = error
+    while current is not None and all(current is not cause for cause in causes):
+        causes.append(current)
+        current = current.__cause__
+
+    status = None
+    for cause in causes:
+        response = getattr(cause, "response", None)
+        for value in (getattr(cause, "status_code", None), getattr(cause, "code", None),
+                      getattr(response, "status_code", None)):
+            if type(value) is int and 100 <= value <= 599:
+                status = value
+                break
+        if status is not None:
+            break
+
+    messages = {
+        401: "API Key 无效。",
+        402: "账户余额不足。",
+        403: "模型服务拒绝访问，请检查 API Key 权限。",
+        404: "模型或接口不存在，请检查配置。",
+        429: "请求过于频繁，请稍后重试。",
+    }
+    local_status = 502
+    if isinstance(error, ModuleNotFoundError):
+        local_status = 503
+        detail = f"本机服务缺少 Python 包 {error.name}。"
+    elif isinstance(error, ValueError):
+        detail = str(error)
+    elif status in messages:
+        detail = messages[status]
+    elif status in (408, 504) or any(isinstance(cause, (TimeoutError, httpx.TimeoutException)) for cause in causes):
+        detail = "模型服务响应超时，请稍后重试。"
+    elif status is not None:
+        detail = f"模型服务返回 HTTP {status}，请稍后重试。"
+    elif any(isinstance(cause, (ConnectionError, httpx.NetworkError, httpx.ProxyError)) for cause in causes):
+        detail = "无法连接模型服务，请检查网络或代理后重试。"
+    else:
+        detail = "模型请求失败，请查看本机服务日志后重试。"
+    return local_status, detail, status, type(causes[-1]).__name__
+
+
 @app.post("/translate") # 接收翻译请求
 def translate_request(payload: TranslationRequest, request: Request):
     origin = request.headers.get("origin", "")
@@ -160,6 +207,7 @@ def translate_request(payload: TranslationRequest, request: Request):
             cache_key = None
             logger.warning("缓存读取失败，改用模型：%s", type(error).__name__)
 
+    started = perf_counter()
     try:
         complete = make_completer(
             api_type=payload.api_type,
@@ -168,21 +216,14 @@ def translate_request(payload: TranslationRequest, request: Request):
             api_key=api_key,
         )
         translation = translate(text, payload.target, complete=complete, context=context)
-    except ModuleNotFoundError as error:
-        raise HTTPException(503, f"本机服务缺少 Python 包 {error.name}。") from error
-    except ValueError as error:
-        raise HTTPException(502, str(error)) from error
     except Exception as error:
-        status = getattr(error, "status_code", None) or getattr(error, "code", None)
-        messages = {
-            401: "API Key 无效。",
-            402: "账户余额不足。",
-            403: "模型服务拒绝访问，请检查 API Key 权限。",
-            404: "模型或接口不存在，请检查配置。",
-            429: "请求过于频繁，请稍后重试。",
-        }
-        detail = messages.get(status, "无法完成模型请求，请检查网络、模型服务和配置。")
-        raise HTTPException(502, detail) from error
+        local_status, detail, upstream_status, cause_type = _model_error_details(error)
+        logger.warning(
+            "模型请求失败 type=%s cause=%s upstream_status=%s elapsed=%.3fs",
+            type(error).__name__, cause_type,
+            upstream_status if upstream_status is not None else "-", perf_counter() - started,
+        )
+        raise HTTPException(local_status, detail) from error
 
     if cache_key is not None and expected_generation is not None:
         try:

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "EvoLingua",
   "version": "0.1.3",
-  "description": "翻译当前可见的网页正文、导航和控件文字，支持悬浮球控制。",
+  "description": "翻译页面已展示且滚动可达的正文、导航和控件文字，支持悬浮球控制。",
   "permissions": [
     "activeTab",
     "scripting",

@@ -27,12 +27,12 @@
   <span class="sr-only">SCREEN_READER_SECRET should never be sent.</span>
   <div style="display:none">HIDDEN_OPTIONS_SECRET <span>unseen content</span></div>
   <div contenteditable="true"><p>EDITABLE_PRIVATE_CONTENT should never be sent.</p></div>
-  <div id="scroller"><div id="clipped"><p>CLIPPED_PROSE should not be sent until scrolled into view.</p></div></div>
+  <div id="scroller"><div id="clipped"><p>CLIPPED_PROSE is reachable by scrolling and should translate in advance.</p></div></div>
   <details id="collapsed"><summary>Expand article</summary><p id="detail">COLLAPSED_PROSE should translate only after expanding.</p></details>
   <p id="mixed">MIXED_VISIBLE: Read this explanation.<span class="sr-only">NESTED_SCREEN_READER_SECRET should never be sent.</span></p>
   <div id="delayed" style="display:none"><p>REVEALED_PROSE becomes visible after a style change.</p></div>
   <div class="spacer" aria-hidden="true"></div>
-  <p id="offscreen">OFFSCREEN_PROSE should translate only when the reader scrolls here.</p>
+  <p id="offscreen">OFFSCREEN_PROSE should translate before the reader scrolls here.</p>
   <p id="queued">QUEUED_PROSE must be rechecked immediately before sending.</p>
 </main>
 </html>

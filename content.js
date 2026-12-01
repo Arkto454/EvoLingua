@@ -32,7 +32,7 @@
     button:hover{background:#325942}p{margin:10px 0}
     #launcher{position:fixed;z-index:2147483647;right:22px;bottom:22px;width:48px;height:48px;margin:0;padding:0;border-radius:50%;border:1px solid #77aa91;background:#245b44;color:white;box-shadow:0 5px 20px #0003;font:700 19px system-ui;touch-action:none;cursor:grab;user-select:none}
     #launcher:active{cursor:grabbing}#launcher:focus-visible{outline:3px solid #a7d2b9;outline-offset:3px}[hidden]{display:none!important}
-  </style><aside><header><span>EvoLingua <small>可见内容翻译</small></span><button id="close" aria-label="关闭控制条">×</button></header><p id="status" role="status">正在查找可见内容…</p><button id="pause">暂停</button><button id="toggle">仅译文</button><button id="restore">恢复原文</button></aside><button id="launcher" aria-label="展开或收起翻译面板" aria-expanded="true" title="点击展开或收起，拖动调整位置">译</button>`;
+  </style><aside><header><span>EvoLingua <small>整页翻译</small></span><button id="close" aria-label="关闭控制条">×</button></header><p id="status" role="status">正在查找页面内容…</p><button id="pause">暂停</button><button id="retry" hidden>重试失败</button><button id="toggle">仅译文</button><button id="restore">恢复原文</button></aside><button id="launcher" aria-label="展开或收起翻译面板" aria-expanded="true" title="点击展开或收起，拖动调整位置">译</button>`;
   document.documentElement.append(host);
   const $ = selector => shadow.querySelector(selector);
   const sheet = document.createElement('style');
@@ -42,14 +42,20 @@
   document.documentElement.append(sheet);
 
   let paused = false, stopped = false, only = false, running = false;
-  let count = 0, failures = 0, consecutiveErrors = 0, scanTimer;
+  let consecutiveErrors = 0, scanTimer;
   const entries = new Map();
+  const failedProse = new Map();
+  const failedUi = new Map();
   const observed = new Set();
   let pending = [];
 
   function hiddenByPage(element, ui = false) {
     for (let current = element; current; current = current.parentElement) {
       if (current.matches(ui ? UI_NON_CONTENT : NON_CONTENT)) return true;
+      if (current.matches('details:not([open])')) {
+        const summary = [...current.children].find(child => child.tagName === 'SUMMARY');
+        if (!summary?.contains(element)) return true;
+      }
       const css = getComputedStyle(current);
       const ownHidden = current.dataset.evolinguaHidden === 'true';
       if ((!ownHidden && css.display === 'none') || css.contentVisibility === 'hidden' ||
@@ -77,6 +83,60 @@
     return result;
   }
   const hasArea = rect => rect.right - rect.left > 1 && rect.bottom - rect.top > 1;
+
+  // Scrollable ancestors can expose their content; fixed clipping cannot.
+  function reachableRect(rect, element) {
+    let result = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    for (let parent = element; parent; parent = parent.parentElement) {
+      const css = getComputedStyle(parent);
+      // Root rectangles already include document scrolling; do not subtract it twice.
+      if (parent === document.scrollingElement) {
+        const clipX = /hidden|clip/.test(css.overflowX);
+        const clipY = /hidden|clip/.test(css.overflowY);
+        return intersect(result, {
+          left: clipX ? 0 : -scrollX,
+          right: clipX ? innerWidth : -scrollX + Math.max(parent.scrollWidth, innerWidth),
+          top: clipY ? 0 : -scrollY,
+          bottom: clipY ? innerHeight : -scrollY + Math.max(parent.scrollHeight, innerHeight)
+        });
+      }
+      const bounds = parent.getBoundingClientRect();
+      const box = { left: bounds.left + parent.clientLeft, top: bounds.top + parent.clientTop };
+      box.right = box.left + parent.clientWidth;
+      box.bottom = box.top + parent.clientHeight;
+      for (const [axis, start, end, offset, extent, size] of [
+        ['X', 'left', 'right', 'scrollLeft', 'scrollWidth', 'clientWidth'],
+        ['Y', 'top', 'bottom', 'scrollTop', 'scrollHeight', 'clientHeight']
+      ]) {
+        const overflow = css['overflow' + axis];
+        if (/auto|scroll/.test(overflow) && parent[extent] > parent[size]) {
+          const contentStart = box[start] - parent[offset];
+          result[start] = Math.max(result[start], contentStart);
+          result[end] = Math.min(result[end], contentStart + parent[extent]);
+          if (!hasArea(result)) return result;
+          // Any surviving part can be scrolled into this ancestor's window.
+          result[start] = box[start]; result[end] = box[end];
+        } else if (/hidden|clip|auto|scroll/.test(overflow)) {
+          result[start] = Math.max(result[start], box[start]);
+          result[end] = Math.min(result[end], box[end]);
+        }
+      }
+      if (!hasArea(result)) return result;
+      if (css.position === 'fixed') {
+        return intersect(result, { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+      }
+    }
+    // Normal document scrolling exposes content below/right of the viewport.
+    const scrolling = document.scrollingElement;
+    return intersect(result, { left: -scrollX, top: -scrollY,
+      right: -scrollX + Math.max(scrolling.scrollWidth, innerWidth),
+      bottom: -scrollY + Math.max(scrolling.scrollHeight, innerHeight) });
+  }
+
+  function isDisplayed(element, ui = false) {
+    if (!element.isConnected || hiddenByPage(element, ui)) return false;
+    return [...element.getClientRects()].some(rect => hasArea(reachableRect(rect, element)));
+  }
 
   function onScreen(element, ui = false) {
     if (!element.isConnected || document.hidden || hiddenByPage(element, ui)) return false;
@@ -106,7 +166,7 @@
       if (!parent.closest('[data-evolingua-hidden="true"]')) {
         const range = document.createRange();
         range.selectNodeContents(node);
-        if (![...range.getClientRects()].some(rect => hasArea(clippedRect(rect, parent, false)))) continue;
+        if (![...range.getClientRects()].some(rect => hasArea(reachableRect(rect, parent)))) continue;
       }
       parts.push(node.nodeValue);
     }
@@ -129,8 +189,8 @@
     }
 
     let context = '';
-    // Keep the structural boundary even when the heading is not visible.
-    if (heading && onScreen(heading) && !heading.querySelector(CONTROLS)) {
+    // Keep the structural boundary even when the heading is hidden.
+    if (heading && isDisplayed(heading) && !heading.querySelector(CONTROLS)) {
       context = sourceText(heading).slice(0, 600);
     }
     const remaining = 600 - context.length - (context ? 1 : 0);
@@ -144,7 +204,7 @@
       if (candidateRegion !== region) continue;
       if (!(candidate.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
       if (heading && !(heading.compareDocumentPosition(candidate) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-      if (!isProseBlock(candidate) || !onScreen(candidate)) continue;
+      if (!isProseBlock(candidate) || !isDisplayed(candidate)) continue;
       const text = sourceText(candidate);
       if (text) previousText = text;
     }
@@ -176,17 +236,12 @@
     };
   }
   function validUi(task) {
-    if (!task.target.isConnected || !onScreen(task.owner, true)) return false;
+    if (!task.target.isConnected || !isDisplayed(task.owner, true)) return false;
     if (task.target instanceof HTMLOptionElement) return task.owner.selectedOptions[0] === task.target;
     if (task.attribute === 'placeholder') return !task.owner.value;
     const range = document.createRange();
     range.selectNodeContents(task.target);
-    return [...range.getClientRects()].some(rect => {
-      const visible = clippedRect(rect, task.owner, true);
-      if (!hasArea(visible)) return false;
-      const top = document.elementFromPoint((visible.left + visible.right) / 2, (visible.top + visible.bottom) / 2);
-      return top && (top === task.owner || top.contains(task.owner));
-    });
+    return [...range.getClientRects()].some(rect => hasArea(reachableRect(rect, task.owner)));
   }
   function restoreUi(record) {
     if (record.read() === record.translation) record.write(record.original);
@@ -195,13 +250,17 @@
   }
   function scanUi(proseHosts) {
     uiPending = [];
+    for (const [target, record] of failedUi) {
+      if (record.pageUrl !== location.href || !validUi(record.task) ||
+          record.task.read() !== record.original) failedUi.delete(target);
+    }
     for (const record of uiEntries.values()) {
       if (!record.target.isConnected || record.read() !== record.translation ||
           (record.target instanceof HTMLOptionElement && record.owner.selectedOptions[0] !== record.target)) restoreUi(record);
     }
     const add = task => {
       const text = (task.read() || '').trim();
-      if (!uiEntries.has(task.target) && text.length > 0 && text.length <= 4500 && /[a-zA-Z]/.test(text) && validUi(task)) uiPending.push(task);
+      if (!uiEntries.has(task.target) && !failedUi.has(task.target) && text.length > 0 && text.length <= 4500 && /[a-zA-Z]/.test(text) && validUi(task)) uiPending.push(task);
     };
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
@@ -223,7 +282,7 @@
     }
   }
   async function translateUi(task) {
-    if (uiEntries.has(task.target) || !validUi(task)) return;
+    if (uiEntries.has(task.target) || failedUi.has(task.target) || !validUi(task)) return;
     const original = task.read();
     const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text: original.trim() });
     if (!result?.ok) throw new Error(result?.error || '翻译请求失败');
@@ -236,14 +295,20 @@
     }
     uiEntries.set(task.target, record);
     task.write(record.translation);
-    count++; consecutiveErrors = 0; progress();
+    consecutiveErrors = 0; progress();
   }
 
   function progress(message) {
-    $('#status').textContent = message || ('已翻译 ' + count + ' 处' +
+    const failures = failedProse.size + failedUi.size;
+    const waiting = document.hidden ? '等待回到页面后继续' : '等待继续处理';
+    const state = paused ? '已暂停' : running ? '翻译中' : pending.length || uiPending.length
+      ? waiting : failures ? '部分内容翻译失败，点击“重试失败”'
+      : '当前已展示内容处理完成（展开或加载后继续）';
+    $('#status').textContent = message || ('已翻译 ' + (entries.size + uiEntries.size) + ' 处' +
       (failures ? ' · 失败 ' + failures + ' 段' : '') +
-      (paused ? ' · 已暂停' : running ? ' · 翻译中' : ' · 等待可见内容（滚动或展开后继续）'));
+      ' · ' + state);
     $('#pause').textContent = paused ? '继续' : '暂停';
+    $('#retry').hidden = failures === 0;
   }
 
   function reveal(record) {
@@ -289,16 +354,30 @@
     }
     for (const [element, record] of entries) {
       if (!element.isConnected) { forget(element, record); continue; }
-      if (sourceText(element) !== record.text) forget(element, record);
+      if (sourceText(element) !== record.text) { forget(element, record); continue; }
+      if (record.box.parentNode !== element) {
+        reveal(record); element.append(record.box);
+        if (only) hideSource(element, record);
+      }
+    }
+    for (const [element, record] of failedProse) {
+      if (record.pageUrl !== location.href || !isDisplayed(element) || !eligible(element) ||
+          sourceText(element) !== record.text || buildProseContext(element) !== record.context) failedProse.delete(element);
     }
     pending = [];
     const proseHosts = new Set();
     for (const element of document.querySelectorAll(CANDIDATES)) {
       if (element.closest('[data-evolingua],#evolingua-toolbar')) continue;
       if (!observed.has(element)) { observed.add(element); viewportObserver.observe(element); }
-      if (onScreen(element) && eligible(element) && !entries.has(element)) { pending.push(element); proseHosts.add(element); }
+      if (isDisplayed(element) && eligible(element) && !entries.has(element)) {
+        // Failed prose still owns its text; do not let UI translation bypass retry.
+        proseHosts.add(element);
+        if (!failedProse.has(element)) pending.push(element);
+      }
     }
-    pending.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    const visible = new Set(pending.filter(element => onScreen(element)));
+    pending.sort((a, b) => Number(visible.has(b)) - Number(visible.has(a)) ||
+      a.getBoundingClientRect().top - b.getBoundingClientRect().top);
     scanUi(proseHosts);
     run();
   }
@@ -308,13 +387,22 @@
     running = true; progress();
     while ((pending.length || uiPending.length) && !paused && !stopped && !document.hidden) {
       if (!pending.length) {
-        try { await translateUi(uiPending.shift()); }
-        catch (error) { failures++; consecutiveErrors++; if (consecutiveErrors >= 2 || /Key|余额|配置/.test(error.message)) paused = true; progress(error.message); }
+        const task = uiPending.shift();
+        const original = task.read(), pageUrl = location.href;
+        try { await translateUi(task); }
+        catch (error) {
+          if (stopped) break;
+          if (location.href !== pageUrl || !validUi(task) || task.read() !== original) { schedule(); continue; }
+          failedUi.set(task.target, { task, original, pageUrl });
+          consecutiveErrors++;
+          if (consecutiveErrors >= 2 || /Key|余额|配置/.test(error.message)) paused = true;
+          progress(error.message + (paused ? ' 点击继续可重试。' : ''));
+        }
         continue;
       }
       const element = pending.shift();
-      // Recheck at send-time; scrolling may invalidate the pending queue.
-      if (!onScreen(element) || !eligible(element) || entries.has(element)) continue;
+      // Recheck display state; scrolling alone does not invalidate the queue.
+      if (!isDisplayed(element) || !eligible(element) || entries.has(element) || failedProse.has(element)) continue;
       const pageUrl = location.href;
       const text = sourceText(element);
       const context = buildProseContext(element);
@@ -322,8 +410,8 @@
         const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text, context });
         if (!result?.ok) throw new Error(result?.error || '扩展连接中断，请重新加载扩展并刷新网页。');
         if (stopped) break;
-        // Do not change layout off-screen if the user scrolled while awaiting the response.
-        if (!onScreen(element) || !eligible(element)) continue;
+        // Off-screen replies are usable; hidden/folded or changed content is not.
+        if (!isDisplayed(element) || !eligible(element)) continue;
         if (location.href !== pageUrl || sourceText(element) !== text ||
             buildProseContext(element) !== context) {
           // Re-scan even when only the SPA URL changed, without a DOM mutation.
@@ -331,9 +419,13 @@
           continue;
         }
         render(element, text, result.translation);
-        count++; consecutiveErrors = 0; progress();
+        consecutiveErrors = 0; progress();
       } catch (error) {
-        failures++; consecutiveErrors++;
+        if (stopped) break;
+        if (location.href !== pageUrl || !isDisplayed(element) || !eligible(element) ||
+            sourceText(element) !== text || buildProseContext(element) !== context) { schedule(); continue; }
+        failedProse.set(element, { text, context, pageUrl });
+        consecutiveErrors++;
         if (consecutiveErrors >= 2 || /Key|余额|配置/.test(error.message)) paused = true;
         progress(error.message + (paused ? ' 点击继续可重试。' : ''));
       }
@@ -348,7 +440,8 @@
   }
   const mutations = new MutationObserver(records => {
     if (records.some(record => !owned(record.target) &&
-      (record.type !== 'childList' || [...record.addedNodes, ...record.removedNodes].some(node => !owned(node))))) schedule();
+      (record.type !== 'childList' || [...record.addedNodes, ...record.removedNodes].some(node => !owned(node)) ||
+       (entries.has(record.target) && entries.get(record.target).box.parentNode !== record.target)))) schedule();
   });
   mutations.observe(document.body, { subtree: true, childList: true, characterData: true,
     attributes: true, attributeFilter: ['hidden', 'open', 'class', 'style', 'aria-hidden', 'aria-expanded'] });
@@ -359,7 +452,12 @@
   document.addEventListener('visibilitychange', schedule);
   window.addEventListener('resize', schedule);
 
-  $('#pause').onclick = () => { paused = !paused; progress(); if (!paused) schedule(); };
+  function retryFailures() {
+    failedProse.clear(); failedUi.clear(); consecutiveErrors = 0;
+    paused = false; clearTimeout(scanTimer); scan(); progress();
+  }
+  $('#retry').onclick = retryFailures;
+  $('#pause').onclick = () => { if (paused) retryFailures(); else { paused = true; progress(); } };
   $('#toggle').onclick = () => {
     only = !only;
     for (const [element, record] of entries) only ? hideSource(element, record) : reveal(record);
@@ -416,7 +514,7 @@
     window.removeEventListener('resize', keepBallInBounds);
     for (const [element, record] of entries) forget(element, record);
     for (const record of uiEntries.values()) restoreUi(record);
-    observed.clear(); pending = []; uiPending = []; host.remove(); sheet.remove(); delete globalThis.__evolingua;
+    observed.clear(); failedProse.clear(); failedUi.clear(); pending = []; uiPending = []; host.remove(); sheet.remove(); delete globalThis.__evolingua;
   };
   globalThis.__evolingua = { show() { setPanel(true); keepBallInBounds(); schedule(); } };
   scan();

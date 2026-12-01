@@ -21,7 +21,9 @@ async function getPageScope(sender) {
 async function translate(config, text, context = '', meta = {}) {
   if (config.apiType !== 'ollama' && !config.apiKey) throw new Error('请先在 Dashboard 中保存翻译服务的 API Key。');
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  // Match backend/model_provider.py network budgets, plus time for local handling and replies.
+  const timeoutMs = (config.apiType === 'ollama' ? 120000 : 25000) + 10000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch('http://127.0.0.1:8765/translate', {
       method: 'POST', signal: controller.signal,
@@ -45,7 +47,7 @@ async function translate(config, text, context = '', meta = {}) {
     if (typeof data?.translation !== 'string' || !data.translation.trim()) throw new Error('本机服务未返回译文。');
     return { translation: data.translation };
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('请求超过 25 秒，已取消。请稍后重试。');
+    if (error.name === 'AbortError') throw new Error(`请求超过 ${timeoutMs / 1000} 秒，已取消。请稍后重试。`);
     if (error instanceof TypeError) throw new Error('无法连接本机翻译服务，请先启动 EvoLingua 后端。');
     throw error;
   } finally { clearTimeout(timer); }

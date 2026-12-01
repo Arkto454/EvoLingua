@@ -8,7 +8,7 @@ import json
     从响应中取出完整译文，交给调用方
 """
 
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 # 提示词、上下文构造或影响输出的默认规则变化时递增。
 
 

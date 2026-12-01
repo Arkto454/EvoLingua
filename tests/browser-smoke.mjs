@@ -58,7 +58,10 @@ await article.waitForTimeout(500);
 let sources=await worker.evaluate(()=>globalThis.__sources);
 assert.ok(sources.some(text=>text.includes('VISIBLE_PROSE')));
 assert.ok(sources.some(text=>text.includes('MIXED_VISIBLE')));
-assert.ok(sources.every(text=>!/(SECRET|PRIVATE_INPUT|PRIVATE_TEXTAREA|EDITABLE_PRIVATE|TIMEZONE_PRIVATE_BETA|TIMEZONE_PRIVATE_GAMMA|CLIPPED_PROSE|COLLAPSED_PROSE|REVEALED_PROSE|OFFSCREEN_PROSE|QUEUED_PROSE)/.test(text)),JSON.stringify(sources));
+assert.ok(sources.every(text=>!/(SECRET|PRIVATE_INPUT|PRIVATE_TEXTAREA|EDITABLE_PRIVATE|TIMEZONE_PRIVATE_BETA|TIMEZONE_PRIVATE_GAMMA|COLLAPSED_PROSE|REVEALED_PROSE)/.test(text)),JSON.stringify(sources));
+assert.ok(sources.some(text=>text.includes('CLIPPED_PROSE')),'scrollable-container content should translate without scrolling');
+assert.ok(sources.some(text=>text.includes('OFFSCREEN_PROSE')),'off-screen document content should translate without scrolling');
+assert.ok(sources.some(text=>text.includes('QUEUED_PROSE')),'off-screen queue should finish without scrolling');
 assert.ok(sources.includes('Choose a timezone'));
 assert.ok(sources.includes('Navigation home'));
 assert.ok(sources.includes('Bio'));
@@ -77,7 +80,7 @@ assert.equal(await article.locator('#timezone').inputValue(),'TIMEZONE_PRIVATE_A
 assert.equal(await article.locator('#profile-name').inputValue(),'PRIVATE_INPUT_VALUE');
 assert.equal(await article.locator('#form textarea').inputValue(),'PRIVATE_TEXTAREA_VALUE');
 assert.equal(await article.locator('#timezone option').count(),3);
-assert.ok(await article.evaluate(()=>document.documentElement.scrollHeight)<baselineHeight+450,'visible translation must not explode page height');
+assert.equal(await article.locator('#settings .evolingua-translation').count(),0,'form layout must not receive prose containers');
 await article.screenshot({path:path.join(artifacts,'visible-prose-regression.png'),fullPage:true});
 await article.locator('#timezone').selectOption({index:1});
 await article.waitForFunction(()=>document.querySelector('#timezone').selectedOptions[0].textContent.startsWith('测试译文'));
@@ -90,17 +93,19 @@ await article.locator('#collapsed summary').click();
 await article.waitForFunction(()=>document.querySelector('#detail .evolingua-translation'));
 await article.evaluate(()=>{document.querySelector('#delayed').style.display='block';});
 await article.locator('#delayed').scrollIntoViewIfNeeded();await article.waitForFunction(()=>document.querySelector('#delayed .evolingua-translation'));
-// A scrollable container has its own visible window.
+// Content was translated before its scrollable container was moved.
 await article.locator('#scroller').scrollIntoViewIfNeeded();await article.locator('#scroller').evaluate(el=>el.scrollTop=el.scrollHeight);
 await article.waitForFunction(()=>document.querySelector('#clipped .evolingua-translation'));
-// Stop queuing after a fast scroll; an already transmitted request cannot be unsent.
+// Scrolling alone must not cancel queued content or discard valid replies.
 await worker.evaluate(()=>{globalThis.__delay=800;});
+await article.locator('#offscreen').evaluate(el=>{el.firstChild.textContent='OFFSCREEN_UPDATED: This reply remains useful after scrolling away.';});
+await article.locator('#queued').evaluate(el=>{el.firstChild.textContent='QUEUED_UPDATED: This displayed paragraph should still be sent.';});
 await article.locator('#offscreen').scrollIntoViewIfNeeded();
-for(let i=0;i<30;i++){if(await worker.evaluate(()=>globalThis.__sources.some(text=>text.includes('OFFSCREEN_PROSE'))))break;await article.waitForTimeout(30);}
+for(let i=0;i<30;i++){if(await worker.evaluate(()=>globalThis.__sources.some(text=>text.includes('OFFSCREEN_UPDATED'))))break;await article.waitForTimeout(30);}
 await article.evaluate(()=>scrollTo(0,0));
 await article.waitForTimeout(1100);
-assert.ok(!(await worker.evaluate(()=>globalThis.__sources)).some(text=>text.includes('QUEUED_PROSE')),'stale offscreen queue must not dispatch');
-assert.equal(await article.locator('#offscreen .evolingua-translation').count(),0,'offscreen response must not change layout');
+assert.ok((await worker.evaluate(()=>globalThis.__sources)).some(text=>text.includes('QUEUED_UPDATED')),'scrolling must not cancel the displayed-content queue');
+assert.equal(await article.locator('#offscreen .evolingua-translation').count(),1,'valid off-screen response should render');
 await worker.evaluate(()=>{globalThis.__delay=0;});
 await article.locator('#offscreen').scrollIntoViewIfNeeded();
 await article.waitForFunction(()=>document.querySelector('#offscreen .evolingua-translation'));
@@ -116,6 +121,6 @@ assert.equal(await article.locator('#label-option option').getAttribute('label')
 assert.ok(await article.evaluate(()=>document.documentElement.scrollHeight)<baselineHeight+400);assert.equal(await article.locator('[data-evolingua-hidden]').count(),0);
 sources=await worker.evaluate(()=>globalThis.__sources);
 assert.ok(sources.every(text=>!/(SECRET|PRIVATE_INPUT|PRIVATE_TEXTAREA|EDITABLE_PRIVATE|TIMEZONE_PRIVATE_GAMMA)/.test(text)),JSON.stringify(sources));
-console.log('PASS: viewport-only prose, hidden descendants, selected option value preservation, visible form labels/buttons, clipped areas, expansion and DOM restoration.');
+console.log('PASS: scroll-reachable prose, hidden descendants, selected option value preservation, form labels/buttons, clipped areas, expansion and DOM restoration.');
 assert.deepEqual(errors,[]);console.log('PASS: real MV3 load; Dashboard save/test/translate; repeated requests bypass old cache; responsive layout; page bilingual DOM preservation; dynamic insertion and text update; original-only toggle; restore and reinject; no page errors.');console.log('Mock API requests:',await worker.evaluate(()=>globalThis.__mockCalls));
 }catch(error){await fs.mkdir(artifacts,{recursive:true});await fs.writeFile(path.join(artifacts,'browser-test-result.log'),String(error));console.error('FAIL',error);if(context){for(const p of context.pages()){console.error('PAGE',p.url(),await p.locator('body').innerText().catch(()=>''));}await fs.mkdir(artifacts,{recursive:true});await context.pages().at(-1)?.screenshot({path:path.join(artifacts,'failure.png'),fullPage:true}).catch(()=>{});}throw error;}finally{if(context)await Promise.race([context.close(),new Promise(r=>setTimeout(r,5000))]);await new Promise(r=>server.close(r));if(path.dirname(path.resolve(profile))===path.resolve(os.tmpdir())&&path.basename(profile).startsWith('evolingua-test-'))await fs.rm(profile,{recursive:true,force:true});}
