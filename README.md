@@ -1,18 +1,34 @@
 # EvoLingua
 
-一个轻量的 Edge 浏览器翻译扩展。打开网页后，点击翻译，对页面已展示、滚动可达的正文和界面文字生成译文，并通过悬浮球控制阅读。
+EvoLingua 是一个以本机服务为核心的 Edge 双语阅读扩展。它在原网页上逐段显示译文，也支持只翻译选区。你可以使用自己的模型服务，并通过 Dashboard 管理术语、缓存和文档语境记忆。
 
-**当前版本：0.1.3 · 基础翻译与精确缓存开发版**
+**当前开发版本 0.1.3**
 
-当前目标是把「启动本机 Python 服务 → 配置模型 → 翻译网页 → 双语阅读 → 恢复原文」做成可用的完整流程。SQLite 精确缓存已实现，并完成后端模拟验收和本地 Edge 整链路验收；Dashboard 的真实 DeepSeek 试译已由用户确认成功；常读网页与本次整页范围调整仍需验收。个人术语、用量统计、译文纠正和自主学习留待后续版本。
+## 主要创新点
+
+- **同系列文档之间能接上语境。** 开启自动记忆后，扩展从已翻译的正文里积累明确的缩写定义和词义线索。例如读过定义了 `Server-Sent Events (SSE)` 的一页，下一页短句缺少上下文时，译文可以参考这个全称。记忆保存在本机，可在 Dashboard 查看来源和删除。同一个词在新证据里出现冲突时，对应记忆会停用。
+- **用户术语贯通三个翻译入口。** 保存自己认可的译法后，整页翻译、划词和 Dashboard 试译都会优先应用命中的词条。修改一条术语时，只影响实际使用它的翻译。
+- **译文缓存跟随实际生效的翻译条件。** SQLite 精确缓存只把本次使用的术语和语境提示计入缓存键。无关记忆的改动仍可复用原缓存。相关设置在模型等待期间变化时，页面会提示重译，旧结果不会进入缓存。发现缓存译文不准确时，也可在 Dashboard 单独移除。
+
+文档记忆默认关闭。当前验证覆盖原文证据提取、同系列跨页召回、重启恢复和在途撤回。真实阅读中的译文改善仍需更多样本衡量。详细范围见 [VALIDATION.md](VALIDATION.md)。
 
 ## 界面预览
 
-- [Dashboard 桌面布局](artifacts/dashboard-desktop.png)
-- [Dashboard 窄屏布局](artifacts/dashboard-mobile.png)
-- [网页双语阅读](artifacts/bilingual-reading.png)
+**网页双语阅读**保留原文和代码块，译文就在对应段落下方。
 
-预览图来自旧版界面的模拟 API 验证，用于展示布局。
+![EvoLingua 网页双语阅读与控制条](artifacts/bilingual-reading.png)
+
+**划词翻译**在当前页显示选区及译文。
+
+![EvoLingua 划词卡片](artifacts/selection-reading.png)
+
+**自动记忆**显示已生效的缩写定义、文档范围和证据页。
+
+![Dashboard 文档语境记忆](artifacts/dashboard-learning.png)
+
+[Dashboard 桌面首页](artifacts/dashboard-desktop.png) · [窄屏用户术语](artifacts/dashboard-mobile.png) · [精确缓存管理](artifacts/dashboard-cache.png)
+
+截图由当前扩展和本机 FastAPI 在隔离 Edge 中生成，使用示例文档、临时 SQLite 和模拟模型译文。
 
 ## 使用方法
 
@@ -25,7 +41,7 @@
 - Python 环境，并安装 `backend/requirements.txt` 中的后端依赖。
 - 可用的模型服务配置。默认使用 DeepSeek 的 OpenAI 兼容接口；云服务需要自己的 API Key 和可用额度，Ollama 可不填 Key，但需运行对应模型服务。
 
-**当前版本需要手动启动本机 Python 翻译服务，并在翻译期间保持运行。** 自动安装和启动尚未实现。使用扩展本身不需要 Node.js 或 npm；它们用于后面的开发检查。
+**翻译期间需要运行本机 Python 服务。** Windows 用户可设置 Dashboard 的「启动本机后端」按钮。使用扩展本身不需要 Node.js 或 npm。它们用于后面的开发检查。
 
 获取项目文件可以采用任一方式：
 
@@ -53,18 +69,21 @@ API Key 可在 [DeepSeek 开放平台](https://platform.deepseek.com/)创建。�
 
 ### 3. 在 Dashboard 保存模型配置
 
-先在项目根目录安装 Python 后端依赖并启动本机服务。也可以在 VS Code 中以模块 `backend.service` 启动。翻译期间保持服务运行。
+在项目根目录安装 Python 后端依赖。
 
 ```powershell
 python -m pip install -r backend/requirements.txt
-python -B -m backend.service
 ```
+
+Windows 首次使用时，进入 Dashboard 的「模型连接」，展开「首次使用：设置 Windows 后端」。点击「复制扩展 ID」，再在资源管理器中双击项目里的 [setup_backend_launcher.cmd](setup_backend_launcher.cmd)，将 ID 粘贴到设置窗口。窗口会检查 Python 版本和后端依赖，输错 ID 可以重新输入。看到「设置完成」后回到 Dashboard 点击启动。这是当前 Windows 用户的一次性设置，项目目录、Python 路径或扩展 ID 变化后重新设置。
+
+日常使用时，在 Dashboard 的「模型连接」页点击「启动本机后端」。若 Edge 询问是否打开本机程序，允许后等待状态显示「本机后端已连接」。页面提供「检查连接」，启动超时会展开设置步骤和排查方法。启动日志位于 `%LOCALAPPDATA%\EvoLingua\backend-start.log`。也可从项目根目录手动运行 `python -B -m backend.service`。
 
 需要单独试译 Python 后端时，在浏览器打开 `http://127.0.0.1:8765/docs`，展开 `POST /translate`，点击 **Try it out**，填写原文、目标语言、模型和接口配置后点击 **Execute**。
 
 1. 点击工具栏或扩展菜单中的「EvoLingua」。
 2. 点击「打开 Dashboard」，浏览器会打开独立的管理标签页。
-3. 找到「连接你的翻译引擎」，填写以下配置：
+3. 在侧栏进入「模型连接」，填写以下配置：
 
 | 配置项 | 如何填写 |
 | --- | --- |
@@ -85,9 +104,9 @@ python -B -m backend.service
 
 建议先在 Dashboard 检查短文本，再尝试翻译整篇网页：
 
-1. 进入「翻译工作台」。
+1. 进入「首页」中的「快速试译」。
 2. 保留内置示例，或在左侧「原文」输入一小段英文。单次最多 5,000 字符。
-3. 点击「开始翻译」。
+3. 点击「保存并翻译」。这会先保存模型连接页的当前配置；如有缺项，会切到模型连接页提示补全。
 4. 等待状态从「翻译中…」变为「翻译完成」，右侧「译文」应显示所选目标语言的结果。
 
 可以用下面的句子进行首次测试：
@@ -111,6 +130,12 @@ A reliable agent needs clear context and a well-defined tool contract.
 默认保留原文，译文以左侧细线区分。控制条显示当前保留的正文与界面译文记录数；文章较长时，可以先阅读已完成的部分。动态新增或发生文字变化的正文也会重新检查，已展示且正常滚动可达的内容可以进入翻译，无需先滚动到每一段。网页重建相同原文、移除译文节点时，会恢复已有译文而不重新请求模型。
 
 如果没有出现控制条，请先刷新文章，再重新点击插件。若提示页面不允许运行，请换一个普通 HTTP / HTTPS 网页，参见下方「限制与排查」。
+
+#### 划词翻译
+
+打开英文网页，在扩展弹窗点「启用划词翻译」。选中文字后，点击选区旁的「翻译」，卡片会显示选中的原文和对应译文。选区可以是一个词、短语或句子。划词仅在当前网页启用。再次打开扩展弹窗可以点「关闭划词翻译」，停止监听选区并移除卡片；刷新或打开新网页后可重新启用。
+
+点击时才发送选中文本。对于同一段落中的选区，扩展可同时发送最多 600 字符的段内上下文帮助判断词义；结果只对应选中的文字，划词请求跳过整页缓存。
 
 ### 6. 使用阅读控制条
 
@@ -174,22 +199,39 @@ A reliable agent needs clear context and a well-defined tool contract.
 - 可点击和拖动的悬浮球，支持展开与收起阅读面板。
 - 独立 Dashboard 和工具栏快捷弹窗。
 - 加载状态、常见 API 错误提示、连续错误暂停和失败任务重试；扩展等待上限为普通模型 35 秒、Ollama 130 秒。
-- 正文翻译携带可见小节标题和前一段可见原文，回复前检查页面地址、原文和上下文是否仍有效。
+- 正文翻译携带已展示且滚动可达的小节标题和前一段原文，回复前检查页面地址、原文和上下文是否仍有效。
 - 本机 SQLite 精确缓存，支持开关、清空、7 天有效期和 5,000 条记录容量清理。
 
-目标语言可选简体中文、繁体中文、英语和日语。请求串行处理，发送前会再次确认段落仍在当前可见区域。翻译以段落为单位，不逐行截断：段落的一部分出现在屏幕内时，可能翻译该段完整的可见正文文本，但其中隐藏的子节点不会纳入。已展示的屏幕外段落也会处理；翻译仍串行执行，长页面可能产生更多模型用量。
+目标语言可选简体中文、繁体中文、英语和日语。请求串行处理，发送前会再次确认段落仍已展示且正常滚动可达。翻译以段落为单位，不逐行截断：段落的一部分出现在屏幕内时，可能翻译该段完整的可见正文文本，但其中隐藏的子节点不会纳入。已展示的屏幕外段落也会处理；翻译仍串行执行，长页面可能产生更多模型用量。
 
 单纯滚动不会取消已展示正文的队列或丢弃有效回复，屏幕外也可插入译文；被隐藏、折叠或原文、上下文、页面地址变化时仍检查并丢弃失效结果。正文采用双语插入；紧凑界面控件只替换已有文本节点或显示标签，不向控件内追加译文容器。「仅译文 / 双语对照」只控制正文显示，界面文字在点击「恢复原文」时一起还原。用户输入的值、文本编辑区和代码不会被翻译。
 
-**缓存命中时不调用模型。** 页面刷新或恢复原文后再次翻译，仍会请求本机 Python 服务；如果缓存已开启且条件相同、记录未过期，就直接返回缓存译文。连接测试、Dashboard 手动试译，以及缺少有效页面范围或无法确定实际模型地址的请求跳过网页缓存。当前没有译文历史界面或个性化学习。
+**缓存命中时不调用模型。** 页面刷新或恢复原文后再次翻译，仍会请求本机 Python 服务；如果缓存已开启且条件相同、记录未过期，就直接返回缓存译文。连接测试、Dashboard 手动试译，以及缺少有效页面范围或无法确定实际模型地址的请求跳过网页缓存。缓存管理页只浏览当前有效记录。
+
+在 Dashboard 的「用户术语」页可添加、编辑和删除全局词条。填写原词、目标语言和指定译法后，整页翻译、划词和 Dashboard 手动试译都会应用匹配的词条。列表读取和修改沿用下面的 `EVOLINGUA_EXTENSION_ORIGIN` 授权，缓存关闭时术语仍然生效。
+
+在 Dashboard 的「自动记忆」页可开启或关闭文档记忆，也可查看来源和删除记录。整页翻译会从能识别系列的文档中记下明确写出的英文缩写全称，例如 `Server-Sent Events (SSE)`。同系列同版本的后续翻译遇到该缩写且当前上下文缺少定义时，可以参考这条本机记忆。出现相互冲突的定义时停用该缩写记录。已有的表格和 Notebook 词义记忆会随数据库升级保留。
 
 ### 管理精确缓存
 
-首次初始化时缓存默认关闭，已有开关状态会随数据库保留。当前通过本机 `http://127.0.0.1:8765/docs` 管理，Dashboard 尚无缓存开关：
+首次初始化时缓存默认关闭，已有开关状态会随数据库保留。Dashboard 的「缓存管理」页可以刷新状态、开启或关闭缓存、清空已保存的原文和译文。下方列表显示未过期的条数和译文预览，每页 20 条，按保存时间从新到旧排列。点击一条可查看完整原文和译文。升级前的记录保留译文，并显示「原文尚未保存」。缓存关闭时也可以浏览已有记录。
+
+发现缓存译文不准确时，展开这条记录，点击「标记不准确」。列表会移除这条缓存，下一次翻译同一内容时会重新请求模型。若网页还显示旧译文，可恢复原文后再翻译。
+
+Dashboard 按钮启动的后端会自动使用设置时填入的扩展 ID。手动启动时，若需要管理缓存、术语和自动记忆，可在启动 Python 的 PowerShell 中将下面的占位符替换为 `edge://extensions` 中显示的实际 ID。若已手动启动旧进程，先在原终端停止它。
+
+```powershell
+$env:EVOLINGUA_EXTENSION_ORIGIN = 'chrome-extension://替换为你的扩展ID'
+python -m backend.service
+```
+
+也可继续从同源的本机 `http://127.0.0.1:8765/docs` 使用同一组接口：
 
 - `GET /cache/settings`：读取当前开关。
 - `PUT /cache/settings`：使用 `{"enabled": true}` 开启，使用 `{"enabled": false}` 关闭。
-- `DELETE /cache`：清空已保存译文，保留当前开关状态。
+- `DELETE /cache`：清空已保存的原文和译文，保留当前开关状态。
+- `POST /cache/entries/query`：按页读取有效条数和预览，参数为 `{"page": 1}`。
+- `POST /cache/entries/detail`：按列表返回的 `id` 读取完整译文和原文（旧记录的原文为 `null`）。这两个浏览接口只读取数据，需要与缓存写入相同的来源授权。
 
 关闭缓存会保留已有记录。默认有效期为保存后 7 天；启动及成功写入后先清理过期记录，再将记录数清理到最多 5,000 条，优先删除最旧记录。空上下文也可以缓存。后端 HTTP 响应包含 `source=model` 或 `source=cache`，扩展界面暂不显示来源。
 
@@ -197,10 +239,11 @@ A reliable agent needs clear context and a well-defined tool contract.
 
 - 扩展本地存储持久化接口类型、服务地址、API Key、模型名称和目标语言。
 - API Key 保存在本机扩展存储，不是加密保险箱。存储访问限制为受信任的扩展上下文。
-- 扩展把原文、上下文、页面范围、模型配置和 Key 发送到本机 `127.0.0.1:8765`。需要调用模型时，Python 向配置的模型服务提交原文和上下文，并使用 Key 认证。
-- 正文上下文取当前可见小节标题和前一段可见原文，合计最多 600 字符。页面 URL 只在本机参与缓存匹配，不作为独立字段加入模型提示词。
-- Python 在 `%LOCALAPPDATA%/EvoLingua/cache.sqlite3` 保存缓存键摘要、译文、创建/到期时间和缓存控制状态；缓存表不保存原文、上下文或 API Key。该数据库独立于扩展存储，卸载扩展不会自动删除它。
-- 没有账号、遥测、行为采集或云端同步。请自行选择适合提交给第三方模型的文本。
+- 扩展把原文、上下文、页面范围、模型配置和 Key 发送到本机 `127.0.0.1:8765`。需要调用模型时，Python 向所选服务提交原文、上下文和本次匹配的术语或语境提示，并使用 Key 认证。
+- 正文上下文取已展示且滚动可达的小节标题和前一段原文，合计最多 600 字符。页面 URL 在本机参与缓存匹配、文档范围判断和记忆来源记录。
+- Python 在 `%LOCALAPPDATA%/EvoLingua/cache.sqlite3` 保存缓存键摘要、参与缓存的网页原文片段、译文、创建/到期时间和缓存控制状态；原文与译文随同一条记录到期和清理。缓存表不保存上下文、网页地址或 API Key。该数据库独立于扩展存储，卸载扩展不会自动删除它。
+- 自动记忆开启后，会在同一 SQLite 文件中保存从已翻译正文提取的定义或词义及来源页。可以在 Dashboard 关闭自动记忆或删除单条记录。
+- 扩展无需账号，不上传遥测或同步本机数据。请自行选择适合提交给第三方模型的文本。
 
 | 权限 | 用途 |
 | --- | --- |
@@ -240,11 +283,27 @@ npm install --no-save --package-lock=false playwright
 node tests/browser-smoke.mjs
 ```
 
+检查 Dashboard 首次引导、剪贴板失败回退、启动超时与恢复、草稿保留及配置/试译流程，可运行 `node tests/browser-smoke.mjs --dashboard-only`。
+
 非标准安装环境可通过 `BROWSER_EXECUTABLE` 指定浏览器可执行文件，通过 `PLAYWRIGHT_MODULE` 指定 Playwright 模块路径；也可使用 `BROWSER_CHANNEL` 选择已安装的浏览器渠道。未设置这些变量时，脚本使用项目可解析的 `playwright` 模块和 `msedge` 渠道，不依赖特定用户目录。
 
-上述浏览器检查已按整页覆盖规则更新，使用隔离配置并模拟后台 HTTP 响应，不经过 Python 缓存；截图写入 `artifacts/`。本轮另通过临时命令完成缓存后端模拟验收与真实本机 HTTP 的 Edge 整链路验收，相关用例尚未固化为项目测试脚本。实际证据和范围见 [VALIDATION.md](VALIDATION.md)。模拟测试不使用真实 Key，不产生付费模型调用；Dashboard 的 DeepSeek 真实试译已确认，常读网页和本次整页范围调整仍待复验。
+上述浏览器检查使用隔离配置并模拟后台 HTTP 响应，不经过 Python 缓存；截图默认写入 `artifacts/`，可用 `ARTIFACTS_DIR` 指定其他目录。缓存后端核心回归现已固化为 `tests/test_cache.py`；历史真实本机 HTTP 的 Edge 整链路证据保留，部分完整链路临时脚本尚未单独归档。详细日期、结果和限制统一见 [VALIDATION.md](VALIDATION.md)。模拟测试不使用真实 Key 或付费调用；真实 DeepSeek 文本链路、Python 官方教程及 FastAPI 的定向复测已有记录，其余网站与配置仍需按范围补验。
 
-整页范围的 Python 浏览器回归脚本为 `tests/test_page_translation.py`，需要 Python Playwright（本轮使用 1.58.0）和已安装的 Edge：
+后端回归需要先安装 `backend/requirements.txt`。缓存测试使用真实临时 SQLite 与模拟模型，错误诊断测试使用模拟异常；两者均不访问真实模型服务：
+
+```powershell
+python -B -m unittest discover -s tests -p test_cache.py -v
+python -B -m unittest discover -s tests -p test_service_errors.py -v
+```
+
+首次设置回归位于 `tests/test_backend_setup.py`。真实 Windows 设置与启动联调需 Python Playwright 和已安装的 Edge，使用随机命名的临时协议、项目副本、临时浏览器配置及 SQLite。结束后清理测试注册项和进程。
+
+```powershell
+$env:EVOLINGUA_RUN_SETUP_E2E = '1'
+python -B -m unittest discover -s tests -p test_backend_setup.py -v
+```
+
+整页翻译与恢复的 Python 浏览器回归脚本为 `tests/test_page_translation.py`，需要 Python Playwright（历史执行使用 1.58.0）和已安装的 Edge：
 
 ```powershell
 python -B -m unittest discover -s tests -p test_page_translation.py -v
@@ -258,19 +317,21 @@ python -B -m unittest discover -s tests -p test_page_translation.py -v
 EvoLingua/
 ├── manifest.json             扩展入口与权限
 ├── background.js             配置保存、翻译请求与消息校验
-├── core.js                   默认配置、翻译提示与输出校验
+├── core.js                   共享默认配置；旧版提示与校验函数仅供遗留测试引用
 ├── content.js                正文扫描、译文展示与原文恢复
+├── selection.js              划词和就近翻译卡片
 ├── popup.html / popup.js     工具栏快捷入口
 ├── dashboard.html           Dashboard 页面
-├── dashboard.js             连接配置与文本试译
+├── dashboard.js             页面切换、连接配置、试译、缓存、用户术语和自动记忆
 ├── ui.css                   界面样式
-├── tests/                   逻辑与浏览器测试
+├── backend/                 Python 服务、模型适配、提示构造、缓存和文档记忆
+├── tests/                   前后端逻辑、缓存、错误与浏览器回归
 ├── artifacts/               验证截图与日志
 ├── VALIDATION.md            验证记录
 └── README.md
 ```
 
-数据流：弹窗注入内容脚本 → 内容脚本提交待译正文 → 后台读取配置并调用翻译接口 → 页面插入译文。Dashboard 试译通过同一后台翻译接口完成。
+数据流：弹窗注入内容脚本 → 内容脚本提交原文与上下文 → 扩展后台读取配置、派生页面范围并请求本机 Python → 缓存命中返回或调用模型后有条件保存 → 内容脚本复核有效性并显示译文。Dashboard 试译经过同一本机服务；缺少网页范围时跳过网页缓存。
 
 ## 参考资料
 

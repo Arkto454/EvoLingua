@@ -1,10 +1,187 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EvoLingua · 阅读工作台</title><link rel="stylesheet" href="ui.css"></head><body><div class="layout"><aside class="sidebar"><a class="brand" href="#overview">EvoLingua</a><div class="workspace-label">PERSONAL WORKSPACE</div><nav><a href="#overview">◈ 阅读概览</a><a href="#connection">◎ 模型连接</a><a href="#lab">↗ 翻译工作台</a></nav><div class="sidebar-bottom"><span class="dot"></span> 本地优先 · 自带 API Key<br><small>MINIMUM VIABLE READER / 0.1.3</small></div></aside><main><header class="topbar"><span>你的个人阅读空间</span><span class="version">EDGE EXTENSION / V0.1.3</span></header><section id="overview"><div class="hero"><div><div class="eyebrow">READ BEYOND THE LANGUAGE</div><h1>读懂世界，<br>保留你的理解。</h1><p>翻译当前屏幕内可见的文字，保留原文对照阅读。</p><a href="#connection" class="button primary">配置翻译服务 <span>↗</span></a><a href="#lab" class="hero-link">先试译一段 →</a></div><div class="hero-art" aria-hidden="true"><div class="art-label">BILINGUAL READING</div><div class="art-card"><small>ORIGINAL</small><p>A little context.<br>A deeper understanding.</p><div class="art-divider"></div><small>双语阅读</small><p>多一点语境，<br>多一层理解。</p></div><div class="art-tag">EN <span>→</span> 中文 · 双语对照</div></div></div></section><section class="panel" id="connection"><div class="section-heading"><div><div class="eyebrow">01 / CONNECTION</div><h2>连接你的翻译引擎</h2></div><span class="badge" id="connectionState">尚未测试</span></div><form id="settingsForm">
-<div class="form-grid">
-<label>接口类型<select id="apiType"><option value="openai">OpenAI 兼容（含 DeepSeek）</option><option value="anthropic">Claude / Anthropic</option><option value="gemini">Gemini 原生接口</option><option value="ollama">Ollama 原生接口</option></select></label>
-<label>目标语言<select id="target"><option>简体中文</option><option>繁體中文</option><option>English</option><option>日本語</option></select></label>
-<label class="wide">服务地址（Base URL）<input id="baseUrl" type="url" required maxlength="2048" placeholder="填写模型服务的 Base URL" spellcheck="false"><small id="connectionHint">按模型服务文档填写 Base URL。</small><small>切换接口类型后，请同步确认服务地址、模型名称和 API Key。</small></label>
-<label class="wide">模型名称<input id="model" required maxlength="100" placeholder="填写当前服务可用的模型名称" spellcheck="false"></label>
-<label class="wide">API Key<div class="input-row"><input id="apiKey" type="password" required placeholder="输入当前模型服务的 API Key" autocomplete="off" spellcheck="false"><button type="button" id="showKey" class="secondary">显示</button></div><small>保存在本机扩展存储，通过本机 Python 服务转发到你配置的模型服务。Ollama 可留空。</small></label>
-</div>
-<div class="actions"><button class="primary" type="submit">保存配置</button><button class="secondary" type="button" id="test">保存并测试连接</button><span class="muted">测试会发起模型请求，云端服务可能产生 API 用量。</span></div>
-</form></section><section id="lab" class="panel"><div class="section-heading"><div><div class="eyebrow">02 / TRANSLATION LAB</div><h2>把一段新知，读成自己的语言</h2></div><span id="resultSource" class="badge">文本试译</span></div><div class="translation-grid"><label>原文<textarea id="source" maxlength="5000" placeholder="粘贴一段外文，或试试下面的示例…">A reliable agent needs clear context and a well-defined tool contract.</textarea></label><label>译文<textarea id="result" readonly placeholder="译文将在这里显示。"></textarea></label></div><div class="actions"><button class="primary" id="translate">保存并翻译 ↗</button></div><p class="muted">试译最多 5,000 字符。每次试译都会发起 API 请求，扩展不保存翻译记录。</p></section><footer>EvoLingua · 小而可用的阅读助手 <span>原文 / 译文 / 你的理解</span></footer></main></div><div id="toast" role="status" hidden></div><script src="dashboard.js"></script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EvoLingua · 首页</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <a class="brand" href="#overview">EvoLingua</a>
+      <div class="workspace-label">PERSONAL WORKSPACE</div>
+      <nav aria-label="工作台导航">
+        <a href="#overview" aria-current="page">◈ 首页</a>
+        <a href="#connection">◎ 模型连接</a>
+        <a href="#cache">▤ 缓存管理</a>
+        <a href="#preferences">用户术语</a>
+        <a href="#learning">自动记忆</a>
+      </nav>
+      <div class="sidebar-bottom"><span class="dot"></span> 本地优先 · 自带 API Key<br><small>MINIMUM VIABLE READER / 0.1.3</small></div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <h1 id="pageTitle">首页</h1>
+        <span class="version">EDGE EXTENSION / V0.1.3</span>
+      </header>
+      <section id="overview" data-page="home" aria-label="首页">
+        <div class="welcome">
+          <div class="eyebrow">YOUR READING WORKSPACE</div>
+          <h2>从一段文字，开始双语阅读。</h2>
+          <p>在这里配置模型、试译文本，再回到文章页面使用扩展翻译。</p>
+          <a href="#connection" class="button secondary">配置翻译服务 ↗</a>
+        </div>
+        <section class="panel" aria-labelledby="summaryTitle">
+          <div class="section-heading">
+            <h2 id="summaryTitle">已保存的模型配置</h2>
+            <a href="#connection" class="text-link">前往配置 →</a>
+          </div>
+          <dl class="summary-grid">
+            <div><dt>接口类型</dt><dd id="summaryProvider">正在读取…</dd></div>
+            <div><dt>模型名称</dt><dd id="summaryModel">正在读取…</dd></div>
+            <div><dt>目标语言</dt><dd id="summaryTarget">正在读取…</dd></div>
+          </dl>
+          <p class="muted">摘要显示已保存的设置；连接是否可用，请在模型连接页测试。</p>
+        </section>
+        <section id="lab" class="panel" aria-labelledby="labTitle">
+          <div class="section-heading">
+            <div><div class="eyebrow">QUICK TRANSLATION</div><h2 id="labTitle">快速试译</h2></div>
+            <span id="resultSource" class="badge" role="status">文本试译</span>
+          </div>
+          <div class="translation-grid">
+            <label>原文<textarea id="source" maxlength="5000" placeholder="粘贴一段外文，或试试下面的示例…">A reliable agent needs clear context and a well-defined tool contract.</textarea></label>
+            <label>译文<textarea id="result" readonly placeholder="译文将在这里显示。"></textarea></label>
+          </div>
+          <div class="actions"><button class="primary" id="translate" type="button">保存并翻译 ↗</button></div>
+          <p class="muted">试译前会保存模型连接页的当前配置。最多 5,000 字符，每次调用模型，跳过网页缓存；扩展不保存试译记录。</p>
+        </section>
+      </section>
+      <section class="panel" id="connection" data-page="connection" aria-labelledby="connectionTitle" hidden>
+        <div class="section-heading">
+          <div><div class="eyebrow">MODEL CONNECTION</div><h2 id="connectionTitle">连接你的翻译引擎</h2></div>
+          <span class="badge" id="connectionState" role="status">尚未测试</span>
+        </div>
+        <div class="actions backend-actions">
+          <a id="startBackend" class="button secondary" href="evolingua-local://start">启动本机后端</a>
+          <button id="refreshBackend" type="button" class="secondary">检查连接</button>
+          <span id="backendStatus" class="muted" role="status"></span>
+        </div>
+        <details id="backendSetup" class="backend-setup">
+          <summary>首次使用：设置 Windows 后端</summary>
+          <ol>
+            <li>安装 Python 3.10 或以上，并按项目 <a href="README.md" target="_blank" rel="noopener">README</a> 准备后端依赖。</li>
+            <li>复制下方扩展 ID，在 EvoLingua 项目文件夹中双击 <code>setup_backend_launcher.cmd</code>，粘贴 ID 并按回车。</li>
+            <li>窗口显示“设置完成”后，回到此页点击“启动本机后端”。Edge 询问是否打开本机程序时，选择打开，等待显示“本机后端已连接”。</li>
+          </ol>
+          <label for="backendExtensionId">当前扩展 ID</label>
+          <div class="input-row">
+            <input id="backendExtensionId" readonly spellcheck="false">
+            <button id="copyExtensionId" type="button" class="secondary">复制扩展 ID</button>
+          </div>
+          <p id="backendSetupFeedback" class="muted" role="status"></p>
+          <p class="muted">每个 Windows 用户设置一次。移动项目目录、更换 Python 或扩展 ID 后，重新运行设置脚本。</p>
+        </details>
+        <details id="backendTroubleshooting" class="backend-setup" hidden>
+          <summary>已设置过，仍然无法连接？</summary>
+          <ul>
+            <li>确认已允许 Edge 打开本机程序，再次点击“启动本机后端”。</li>
+            <li>查看启动日志 <code>%LOCALAPPDATA%\EvoLingua\backend-start.log</code>。缺少 Python 依赖时，按 README 安装后重新设置。</li>
+            <li>若日志提示端口被占用，检查原终端里的旧后端。停止旧后端后再启动。</li>
+          </ul>
+        </details>
+        <form id="settingsForm">
+          <div class="form-grid">
+            <label>接口类型<select id="apiType"><option value="openai">OpenAI 兼容（含 DeepSeek）</option><option value="anthropic">Claude / Anthropic</option><option value="gemini">Gemini 原生接口</option><option value="ollama">Ollama 原生接口</option></select></label>
+            <label>目标语言<select id="target"><option>简体中文</option><option>繁體中文</option><option>English</option><option>日本語</option></select></label>
+            <label class="wide">服务地址（Base URL）<input id="baseUrl" type="url" required maxlength="2048" placeholder="填写模型服务的 Base URL" spellcheck="false"><small id="connectionHint">按模型服务文档填写 Base URL。</small><small>切换接口类型后，请同步确认服务地址、模型名称和 API Key。</small></label>
+            <label class="wide">模型名称<input id="model" required maxlength="100" placeholder="填写当前服务可用的模型名称" spellcheck="false"></label>
+            <label class="wide">API Key<div class="input-row"><input id="apiKey" type="password" required placeholder="输入当前模型服务的 API Key" autocomplete="off" spellcheck="false"><button type="button" id="showKey" class="secondary">显示</button></div><small>保存在本机扩展存储，通过本机 Python 服务转发到你配置的模型服务。Ollama 可留空。</small></label>
+          </div>
+          <div class="actions"><button class="primary" type="submit">保存配置</button><button class="secondary" type="button" id="test">保存并测试连接</button><span class="muted">测试会发起模型请求，云端服务可能产生 API 用量。</span></div>
+        </form>
+      </section>
+      <section id="cache" data-page="cache" aria-labelledby="cacheTitle" hidden>
+        <section class="panel">
+          <div class="section-heading">
+            <div><div class="eyebrow">LOCAL CACHE</div><h2 id="cacheTitle">管理网页翻译缓存</h2></div>
+          </div>
+          <p id="cacheNotice" class="notice">开启后，本机会保存参与缓存的网页原文片段和译文。关闭缓存会保留记录，清空会删除记录并保留开关状态。</p>
+          <div class="cache-status-row">
+            <div><h3>精确缓存</h3><p id="cacheStatus" class="muted" role="status">状态尚未读取</p></div>
+            <label class="cache-switch"><input id="cacheSwitch" type="checkbox" role="switch" aria-describedby="cacheNotice" disabled>启用缓存</label>
+          </div>
+          <div class="actions">
+            <button id="refreshCache" type="button" class="secondary" disabled>刷新状态</button>
+            <button id="clearCache" type="button" class="secondary" disabled>清空缓存</button>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="cacheEntriesTitle">
+          <div class="section-heading">
+            <h2 id="cacheEntriesTitle">已保存的译文</h2>
+            <p id="cacheEntryCount" class="muted cache-entry-count" role="status">尚未读取缓存列表</p>
+          </div>
+          <ul id="cacheEntries" class="cache-entries"></ul>
+          <div id="cachePaging" class="actions" hidden>
+            <button id="previousCachePage" type="button" class="secondary">上一页</button>
+            <span id="cachePageNumber" class="muted"></span>
+            <button id="nextCachePage" type="button" class="secondary">下一页</button>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="cacheRulesTitle">
+          <h2 id="cacheRulesTitle">缓存怎样工作</h2>
+          <ul class="cache-rules">
+            <li>开启后，相同网页、原文、上下文与翻译配置可以复用有效译文，命中时不调用模型。</li>
+            <li>关闭缓存会暂停读写并保留记录；关闭时仍可通过管理接口清空已有记录。</li>
+            <li>清空缓存不改变开关，也不会移除网页上已经显示的译文。</li>
+            <li>记录有效期为 7 天，最多保留 5,000 条；连接测试和首页快速试译跳过网页缓存。</li>
+          </ul>
+        </section>
+      </section>
+      <section id="preferences" data-page="preferences" aria-labelledby="preferenceFormTitle" hidden>
+        <section class="panel">
+          <h2 id="preferenceFormTitle">新增术语</h2>
+          <p class="muted">适用于所有网站。翻译包含该术语的原文时，优先采用对应目标语言的指定译法。</p>
+          <form id="preferenceForm">
+            <div class="form-grid">
+              <label>原词或短语<input id="preferenceSource" required maxlength="200" spellcheck="false"></label>
+              <label>目标语言<select id="preferenceTarget"><option>简体中文</option><option>繁體中文</option><option>English</option><option>日本語</option></select></label>
+              <label class="wide">指定译法<input id="preferenceTranslation" required maxlength="500"></label>
+            </div>
+            <div class="actions">
+              <button id="savePreference" type="submit" class="primary">添加术语</button>
+              <button id="cancelPreference" type="button" class="secondary" hidden>取消编辑</button>
+            </div>
+          </form>
+        </section>
+        <section class="panel" aria-labelledby="preferenceListTitle">
+          <div class="section-heading">
+            <h2 id="preferenceListTitle">已保存的术语</h2>
+            <button id="refreshPreferences" type="button" class="secondary">刷新</button>
+          </div>
+          <p id="preferenceStatus" class="muted" role="status"></p>
+          <ul id="preferenceEntries" class="preference-entries"></ul>
+        </section>
+      </section>
+      <section id="learning" data-page="learning" aria-labelledby="learningTitle" hidden>
+        <section class="panel">
+          <div class="section-heading">
+            <h2 id="learningTitle">文档语境记忆</h2>
+            <button id="refreshLearning" type="button" class="secondary">刷新</button>
+          </div>
+          <label class="cache-switch">
+            <input id="learningSwitch" type="checkbox" role="switch" aria-describedby="learningNotice" disabled>
+            启用自动记忆
+          </label>
+          <p id="learningNotice" class="muted">在本机记住文档明确给出的英文缩写全称，以及表格和 Notebook 文档中的 cell 词义。翻译同系列文档时按需参考。</p>
+          <p id="learningStatus" class="muted" role="status"></p>
+          <ul id="learningEntries" class="preference-entries"></ul>
+        </section>
+      </section>
+      <footer>EvoLingua · 小而可用的阅读助手 <span>原文 / 译文 / 你的理解</span></footer>
+    </main>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <script src="dashboard.js"></script>
+</body>
+</html>

@@ -7,14 +7,20 @@ Requires Python Playwright and an installed Microsoft Edge. No real model is use
 import json
 import os
 import shutil
+import socket
 import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
-from playwright.sync_api import sync_playwright
+import uvicorn
+from playwright.sync_api import expect, sync_playwright
+
+from backend import service
+from backend.cache import SQLiteCache
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +105,7 @@ class DisplayedPageTests(unittest.TestCase):
           await chrome.storage.local.set({settings:{apiType:'openai',
             baseUrl:'https://model.example.invalid/v1',apiKey:'mock-key-not-real',
             model:'mock-model',target:'简体中文'}});
+          globalThis.__learningNativeFetch ??= fetch.bind(globalThis);
           globalThis.__calls=[];globalThis.__delayText='';globalThis.__delay=0;globalThis.__failures={};
           globalThis.fetch=async(url,options)=>{
             if(url!=='http://127.0.0.1:8765/translate')throw Error('Unexpected endpoint');
@@ -144,6 +151,140 @@ class DisplayedPageTests(unittest.TestCase):
 
     def restore(self):
         self.page.locator("#evolingua-toolbar").get_by_role("button", name="恢复原文", exact=True).click()
+
+    def test_learning_dashboard_prose_selection_and_stale_reply(self):
+        self.check_learning_in_edge("cell", "表格单元格", "Clear the cell.", [
+            "Each cell belongs to a row and a column in the spreadsheet.",
+            "A formula in a cell can use values from other columns of the worksheet.",
+        ])
+
+    def test_learning_acronym_dashboard_and_retranslation(self):
+        self.check_learning_in_edge("SSE", "server-sent events", "Reconnect the SSE stream.", [
+            "The transport uses Server-Sent Events (SSE).",
+        ])
+
+    def check_learning_in_edge(self, source, sense, query, training):
+        extension = self.worker.url.split("/")[2]
+        store = SQLiteCache(Path(self.temporary.name) / f"learning-{source}.sqlite3")
+        dashboard = self.context.new_page()
+        started, release = threading.Event(), threading.Event()
+        messages = []
+
+        def show_fixture(paragraphs):
+            self.page.evaluate("""paragraphs => {
+                const main = document.createElement('main');
+                for (const text of paragraphs) {
+                    const p = document.createElement('p');
+                    p.textContent = text;
+                    main.append(p);
+                }
+                document.body.replaceChildren(main);
+            }""", paragraphs)
+
+        def train_in_edge():
+            self.page.goto(self.base + "spreadsheet/v2/learn")
+            show_fixture(training)
+            self.page.bring_to_front()
+            self.inject()
+            self.done()
+            deadline = time.monotonic() + 5
+            while not any(item["status"] == "active" for item in store.list_learning()["items"]):
+                self.assertLess(time.monotonic(), deadline, "Learning task did not activate the sense")
+                self.page.wait_for_timeout(20)
+
+        def complete(prompt):
+            payload = json.loads(prompt[-1]["content"])
+            if payload["text"] == query:
+                messages.append(payload)
+                if payload.get("sense_hints"):
+                    started.set()
+                    if not release.wait(15):
+                        raise TimeoutError("Dashboard did not release the waiting model")
+                    return "旧选区译文"
+                return "当前选区译文"
+            return "模拟正文译文"
+
+        with socket.socket() as listener, \
+                patch.object(service, "cache", store), \
+                patch.object(service, "CACHE_WRITE_EXTENSION_ORIGIN", "chrome-extension://" + extension), \
+                patch.object(service, "make_completer", return_value=complete):
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(service.app, log_config=None, access_log=False))
+            server_thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            server_thread.start()
+            try:
+                deadline = time.monotonic() + 5
+                while not server.started:
+                    self.assertTrue(server_thread.is_alive())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.025)
+                self.worker.evaluate("""port => {
+                  globalThis.fetch = (url, options) =>
+                    globalThis.__learningNativeFetch(url.replace('127.0.0.1:8765', '127.0.0.1:' + port), options);
+                }""", port)
+                dashboard.goto(f"chrome-extension://{extension}/dashboard.html#learning")
+                switch = dashboard.get_by_role("switch", name="启用自动记忆")
+                expect(switch).to_be_enabled()
+                expect(switch).not_to_be_checked()
+                switch.check()
+                expect(switch).to_be_enabled()
+                expect(switch).to_be_checked()
+
+                train_in_edge()
+
+                self.page.goto(self.base + "spreadsheet/v2/unseen")
+                show_fixture([query])
+                self.worker.evaluate("""async url => {
+                  const tab = (await chrome.tabs.query({})).find(tab => tab.url === url);
+                  await chrome.scripting.executeScript({target:{tabId:tab.id},files:['selection.js']});
+                }""", self.page.url)
+                self.page.locator("main p").evaluate("""element => {
+                  const range = document.createRange();
+                  range.selectNodeContents(element);
+                  getSelection().removeAllRanges();
+                  getSelection().addRange(range);
+                }""")
+                self.page.get_by_role("button", name="翻译选中文字").click()
+                self.assertTrue(started.wait(5), "Selection did not reach the model with a recalled hint")
+
+                dashboard.get_by_role("button", name="刷新", exact=True).click()
+                expect(dashboard.get_by_text(f"{source} · {sense} · 已生效")).to_be_visible()
+                expect(dashboard.get_by_role("link", name="/spreadsheet/v2/learn").first).to_be_visible()
+                dashboard.get_by_role("button", name=f"删除 {source} 记忆", exact=False).click()
+                expect(dashboard.get_by_text("暂无文档记忆。")).to_be_visible()
+                release.set()
+                result = self.page.get_by_role("region", name="划词翻译结果")
+                expect(result.get_by_role("status")).to_have_text("本次翻译使用的文档记忆已改变，请重新翻译。")
+                self.page.bring_to_front()
+                result.get_by_role("button", name="重试").click()
+                expect(result.get_by_role("status")).to_have_text("当前选区译文")
+                self.assertTrue(messages[0]["sense_hints"])
+                self.assertNotIn("sense_hints", messages[-1])
+                self.assertEqual(store.list_translations(1)["total"], 0)
+
+                train_in_edge()
+                started.clear()
+                release.clear()
+                self.page.goto(self.base + "spreadsheet/v2/whole-page")
+                show_fixture([query])
+                self.inject()
+                self.assertTrue(started.wait(5), "Whole-page request did not use the recalled hint")
+                dashboard.get_by_role("button", name="刷新", exact=True).click()
+                dashboard.get_by_role("button", name=f"删除 {source} 记忆", exact=False).click()
+                expect(dashboard.get_by_text("暂无文档记忆。")).to_be_visible()
+                release.set()
+                toolbar = self.page.locator("#evolingua-toolbar")
+                expect(toolbar.get_by_role("status")).to_contain_text("文档记忆已改变")
+                expect(self.page.get_by_text("旧选区译文")).to_have_count(0)
+                self.page.bring_to_front()
+                toolbar.get_by_role("button", name="重试失败").click()
+                expect(self.page.get_by_text("当前选区译文")).to_be_visible()
+            finally:
+                release.set()
+                dashboard.close()
+                server.should_exit = True
+                server_thread.join(5)
 
     def test_scroll_reachable_content_without_scrolling(self):
         self.inject()

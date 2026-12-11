@@ -25,6 +25,9 @@ node_modules/
 !/artifacts/dashboard-desktop.png
 !/artifacts/dashboard-mobile.png
 !/artifacts/bilingual-reading.png
+!/artifacts/selection-reading.png
+!/artifacts/dashboard-learning.png
+!/artifacts/dashboard-cache.png
 
 # OS and editor temporary files
 .DS_Store

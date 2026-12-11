@@ -1,27 +1,34 @@
 ## EvoLingua 的 Python HTTP 服务入口：它接收扩展发来的请求，检查参数，安排翻译，再把结果或错误返回给扩展
 
 import logging
+import os
 import re
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Path, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .cache import SQLiteCache, make_cache_key
+from .cache import (
+    LearningChanged, LearningUnavailable, PreferencesChanged, PreferencesUnavailable,
+    SQLiteCache, make_cache_key,
+)
+from .learning import DocumentSource, Observation, observe_document, recall_sources, resolve_document, visible_words
 from .model_provider import make_completer
-from .translator import PROMPT_VERSION, translate
+from .preferences import PreferenceSnapshot, make_preferences_fingerprint, resolve_preferences
+from .translator import PREFERENCES_PROMPT_VERSION, PROMPT_VERSION, SENSE_HINTS_PROMPT_VERSION, translate
 
 
 HOST = "127.0.0.1"
 PORT = 8765
 LOCAL_ORIGIN = f"http://{HOST}:{PORT}"
 EXTENSION_ORIGIN = re.compile(r"chrome-extension://[a-p]{32}")
+CACHE_WRITE_EXTENSION_ORIGIN = os.environ.get("EVOLINGUA_EXTENSION_ORIGIN", "").strip()
 CACHE_MAX_ENTRIES = 5_000
 CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
 
@@ -46,12 +53,23 @@ app = FastAPI(title="EvoLingua 本机翻译服务", lifespan=lifespan) # 创建�
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST])
 
 
+@app.get("/health")
+def health():
+    return {"service": "EvoLingua", "ready": True}
+
+
+class TranslationDocument(BaseModel):
+    url: str = Field(min_length=1, max_length=4096)
+    kind: Literal["prose", "selection", "interface"]
+
+
 class TranslationRequest(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     target: Literal["简体中文", "繁體中文", "English", "日本語"]
     context: str = Field(default="", max_length=5000)
     operation: Literal["test", "translate"] = "translate"
     page_scope: str | None = None
+    document: TranslationDocument | None = None
     api_type: Literal["openai", "anthropic", "gemini", "ollama"]
     model: str = Field(min_length=1, max_length=100)
     base_url: str | None = None
@@ -62,11 +80,36 @@ class CacheSettingsRequest(BaseModel):
     enabled: bool = Field(strict=True)
 
 
-def check_cache_access(request: Request, *, write: bool = False) -> None:
+class LearningSettingsRequest(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+class CacheListRequest(BaseModel):
+    page: int = Field(default=1, strict=True, ge=1, le=10_000)
+
+
+class CacheEntryRequest(BaseModel):
+    id: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
+class CacheFeedbackRequest(CacheEntryRequest):
+    translation: str = Field(min_length=1)
+
+
+def check_management_origin(request: Request, resource: str) -> None:
     origin = request.headers.get("origin", "")
-    if write:
-        if origin != LOCAL_ORIGIN:
-            raise HTTPException(403, "请通过本机试译页面管理缓存。")
+    if origin == LOCAL_ORIGIN:
+        return
+    if not EXTENSION_ORIGIN.fullmatch(origin):
+        raise HTTPException(403, f"请通过本机试译页面或已授权的浏览器扩展管理{resource}。")
+    if origin != CACHE_WRITE_EXTENSION_ORIGIN:
+        raise HTTPException(403, "请在启动后端前将 EVOLINGUA_EXTENSION_ORIGIN 设为本扩展的来源，再重启后端。")
+
+
+def check_cache_access(request: Request, *, require_trusted_origin: bool = False) -> None:
+    origin = request.headers.get("origin", "")
+    if require_trusted_origin:
+        check_management_origin(request, "缓存")
     elif origin and origin != LOCAL_ORIGIN and not EXTENSION_ORIGIN.fullmatch(origin):
         raise HTTPException(403, "请通过本机试译页面或浏览器扩展读取缓存设置。")
     if not getattr(request.app.state, "cache_ready", False):
@@ -86,7 +129,7 @@ def get_cache_settings(request: Request):
 
 @app.put("/cache/settings")
 def set_cache_settings(payload: CacheSettingsRequest, request: Request):
-    check_cache_access(request, write=True)
+    check_cache_access(request, require_trusted_origin=True)
     try:
         settings = cache.set_enabled(payload.enabled)
     except (sqlite3.Error, OSError) as error:
@@ -97,12 +140,131 @@ def set_cache_settings(payload: CacheSettingsRequest, request: Request):
 
 @app.delete("/cache", status_code=204, response_class=Response)
 def clear_cache(request: Request):
-    check_cache_access(request, write=True)
+    check_cache_access(request, require_trusted_origin=True)
     try:
         cache.clear()
     except (sqlite3.Error, OSError) as error:
         logger.warning("清空缓存失败：%s", type(error).__name__)
         raise HTTPException(503, "缓存清空失败。") from error
+    return Response(status_code=204)
+
+
+# 这些 POST 查询只读 SQLite，用浏览器发送的 Origin 限制译文访问。
+@app.post("/cache/entries/query")
+def list_cache_entries(payload: CacheListRequest, request: Request):
+    check_cache_access(request, require_trusted_origin=True)
+    try:
+        return cache.list_translations(payload.page)
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("读取缓存列表失败：%s", type(error).__name__)
+        raise HTTPException(503, "无法读取缓存列表。") from error
+
+
+@app.post("/cache/entries/detail")
+def get_cache_entry(payload: CacheEntryRequest, request: Request):
+    check_cache_access(request, require_trusted_origin=True)
+    try:
+        entry = cache.get_entry(payload.id)
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("读取缓存译文失败：%s", type(error).__name__)
+        raise HTTPException(503, "无法读取缓存译文。") from error
+    if entry is None:
+        raise HTTPException(404, "这条缓存已过期或被清空，请刷新列表。")
+    return entry
+
+
+@app.post("/cache/entries/inaccurate", status_code=204, response_class=Response)
+def mark_cache_entry_inaccurate(payload: CacheFeedbackRequest, request: Request):
+    check_cache_access(request, require_trusted_origin=True)
+    try:
+        removed = cache.invalidate_translation(payload.id, payload.translation)
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("移除不准确的译文缓存失败：%s", type(error).__name__)
+        raise HTTPException(503, "暂时无法移除这条译文缓存，请稍后重试。") from error
+    if not removed:
+        raise HTTPException(409, "这条译文已更新或不再有效，请刷新后核对。")
+    return Response(status_code=204)
+
+
+class PreferenceRequest(BaseModel):
+    source: str
+    target: str
+    translation: str
+
+
+@contextmanager
+def preference_access(request: Request):
+    check_management_origin(request, "用户术语")
+    try:
+        yield
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except sqlite3.IntegrityError as error:
+        raise HTTPException(409, "同一目标语言下已存在该术语，请编辑已有词条。") from error
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("用户术语管理失败：%s", type(error).__name__)
+        raise HTTPException(503, "暂时无法访问用户术语，请稍后重试。") from error
+
+
+# POST keeps the browser Origin available for the same authorization as writes.
+@app.post("/preferences/query")
+def list_preferences(request: Request):
+    with preference_access(request):
+        return {"items": cache.list_preferences()}
+
+
+@app.post("/preferences", status_code=201)
+def create_preference(payload: PreferenceRequest, request: Request):
+    with preference_access(request):
+        return {"item": cache.create_preference(**payload.model_dump())}
+
+
+@app.put("/preferences/{preference_id}")
+def update_preference(payload: PreferenceRequest, request: Request,
+                      preference_id: int = Path(gt=0, le=2**63 - 1)):
+    with preference_access(request):
+        item = cache.update_preference(preference_id, **payload.model_dump())
+    if item is None:
+        raise HTTPException(404, "该术语已不存在，请刷新列表。")
+    return {"item": item}
+
+
+@app.delete("/preferences/{preference_id}", status_code=204, response_class=Response)
+def delete_preference(request: Request, preference_id: int = Path(gt=0, le=2**63 - 1)):
+    with preference_access(request):
+        deleted = cache.delete_preference(preference_id)
+    if not deleted:
+        raise HTTPException(404, "该术语已不存在，请刷新列表。")
+    return Response(status_code=204)
+
+
+@contextmanager
+def learning_access(request: Request):
+    check_management_origin(request, "自动记忆")
+    try:
+        yield
+    except (sqlite3.Error, OSError) as error:
+        raise _learning_error(LearningUnavailable()) from error
+
+
+@app.post("/learning/query")
+def list_learning(request: Request):
+    with learning_access(request):
+        return cache.list_learning()
+
+
+@app.put("/learning/settings")
+def set_learning(payload: LearningSettingsRequest, request: Request):
+    with learning_access(request):
+        cache.set_learning_enabled(payload.enabled)
+        return cache.list_learning()
+
+
+@app.delete("/learning/{memory_id}", status_code=204, response_class=Response)
+def delete_learning(request: Request, memory_id: int = Path(gt=0, le=2**63 - 1)):
+    with learning_access(request):
+        if not cache.delete_learning(memory_id):
+            raise HTTPException(404, "这条文档记忆已不存在，请刷新列表。")
     return Response(status_code=204)
 
 
@@ -151,8 +313,31 @@ def _model_error_details(error):
     return local_status, detail, status, type(causes[-1]).__name__
 
 
+def _preferences_error(error: Exception) -> HTTPException:
+    if isinstance(error, PreferencesChanged):
+        return HTTPException(409, "本次翻译使用的术语已改变，请按新设置重新翻译。")
+    logger.warning("无法读取或复核用户术语：%s", type(error.__cause__ or error).__name__)
+    return HTTPException(503, "暂时无法读取或核对用户术语，请稍后重试。")
+
+
+def _learning_error(error: Exception) -> HTTPException:
+    if isinstance(error, LearningChanged):
+        return HTTPException(409, "本次翻译使用的文档记忆已改变，请重新翻译。")
+    logger.warning("无法读取或核对文档记忆：%s", type(error.__cause__ or error).__name__)
+    return HTTPException(503, "暂时无法读取或核对文档记忆，请稍后重试。")
+
+
+def _record_observations(
+    store: SQLiteCache, document: DocumentSource, observations: tuple[Observation, ...], revision: int,
+) -> None:
+    try:
+        store.record_learning(document, observations, revision)
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("记录文档证据失败：%s", type(error).__name__)
+
+
 @app.post("/translate") # 接收翻译请求
-def translate_request(payload: TranslationRequest, request: Request):
+def translate_request(payload: TranslationRequest, request: Request, background_tasks: BackgroundTasks):
     origin = request.headers.get("origin", "")
     if origin != LOCAL_ORIGIN and not EXTENSION_ORIGIN.fullmatch(origin):
         raise HTTPException(403, "请通过本机试译页面或浏览器扩展发起请求。")
@@ -169,8 +354,41 @@ def translate_request(payload: TranslationRequest, request: Request):
     if payload.api_type != "ollama" and not api_key:
         raise HTTPException(400, "请先填写翻译服务的 API Key。")
 
+    preference_snapshot = None
+    if payload.operation == "translate":
+        try:
+            rows = cache.list_preferences(target=payload.target)
+        except (sqlite3.Error, OSError) as error:
+            raise _preferences_error(error) from error
+        preference_snapshot = PreferenceSnapshot(
+            text, payload.target, resolve_preferences(text, payload.target, rows),
+        )
+
+    learning_snapshot = None
+    observations = ()
+    document = None
+    if (preference_snapshot is not None and payload.document is not None
+            and origin == CACHE_WRITE_EXTENSION_ORIGIN and EXTENSION_ORIGIN.fullmatch(origin)):
+        document = resolve_document(payload.document.url)
+        if document is not None:
+            sources = recall_sources(text, context, preference_snapshot.terms, cell_enabled=document.cell_enabled)
+            if payload.document.kind == "prose":
+                observations = observe_document(text, cell_enabled=document.cell_enabled)
+            if sources or observations:
+                try:
+                    learning_snapshot = cache.learning_snapshot(document.scope, sources, visible_words(text, context))
+                except (sqlite3.Error, OSError) as error:
+                    if sources:
+                        raise _learning_error(LearningUnavailable()) from error
+                    logger.warning("读取文档学习状态失败：%s", type(error).__name__)
+    sense_hints = learning_snapshot.hints if learning_snapshot is not None else []
+
+    def learn_after_response():
+        if observations and learning_snapshot is not None and learning_snapshot.revision is not None:
+            background_tasks.add_task(_record_observations, cache, document, observations, learning_snapshot.revision)
+
     page_scope = None
-    if payload.page_scope:
+    if payload.page_scope and (payload.document is None or payload.document.kind != "selection"):
         try:
             page_url = urlsplit(payload.page_scope)
             if page_url.scheme in ("http", "https") and page_url.hostname:
@@ -180,8 +398,9 @@ def translate_request(payload: TranslationRequest, request: Request):
 
     cache_key = None
     expected_generation = None
+    cached_translation = None
     if (
-        payload.operation == "translate"
+        preference_snapshot is not None
         and page_scope is not None
         and base_url is not None
         and getattr(request.app.state, "cache_ready", False)
@@ -189,6 +408,11 @@ def translate_request(payload: TranslationRequest, request: Request):
         try:
             settings = cache.get_settings()
             if settings["enabled"]:
+                prompt_version = PROMPT_VERSION
+                if preference_snapshot.terms:
+                    prompt_version = f"{PROMPT_VERSION}:preferences:{PREFERENCES_PROMPT_VERSION}"
+                if sense_hints:
+                    prompt_version += f":sense-hints:{SENSE_HINTS_PROMPT_VERSION}"
                 cache_key = make_cache_key(
                     page_scope=page_scope,
                     text=text,
@@ -197,15 +421,27 @@ def translate_request(payload: TranslationRequest, request: Request):
                     api_type=payload.api_type,
                     base_url=base_url,
                     model=model,
-                    prompt_version=PROMPT_VERSION,
+                    prompt_version=prompt_version,
+                    preferences_fingerprint=make_preferences_fingerprint(
+                        preference_snapshot.terms, sense_hints=sense_hints,
+                    ),
                 )
                 expected_generation = settings["generation"]
                 cached_translation = cache.get_translation(cache_key)
-                if cached_translation is not None:
-                    return {"translation": cached_translation, "source": "cache"}
         except (sqlite3.Error, OSError) as error:
             cache_key = None
             logger.warning("缓存读取失败，改用模型：%s", type(error).__name__)
+
+    if cached_translation is not None:
+        try:
+            cache.ensure_preferences_current(preference_snapshot)
+            cache.ensure_learning_current(learning_snapshot)
+        except (PreferencesChanged, PreferencesUnavailable) as error:
+            raise _preferences_error(error) from error
+        except (LearningChanged, LearningUnavailable) as error:
+            raise _learning_error(error) from error
+        learn_after_response()
+        return {"translation": cached_translation, "source": "cache"}
 
     started = perf_counter()
     try:
@@ -215,7 +451,11 @@ def translate_request(payload: TranslationRequest, request: Request):
             base_url=base_url,
             api_key=api_key,
         )
-        translation = translate(text, payload.target, complete=complete, context=context)
+        translation = translate(
+            text, payload.target, complete=complete, context=context,
+            preferences=preference_snapshot.terms if preference_snapshot is not None else None,
+            sense_hints=sense_hints,
+        )
     except Exception as error:
         local_status, detail, upstream_status, cause_type = _model_error_details(error)
         logger.warning(
@@ -225,19 +465,38 @@ def translate_request(payload: TranslationRequest, request: Request):
         )
         raise HTTPException(local_status, detail) from error
 
-    if cache_key is not None and expected_generation is not None:
+    if preference_snapshot is not None:
         try:
-            saved = cache.put_translation(
-                cache_key,
-                translation,
-                ttl_seconds=CACHE_TTL_SECONDS,
-                expected_generation=expected_generation,
-            )
-            if saved:
+            saved = False
+            if cache_key is not None and expected_generation is not None:
+                try:
+                    saved = cache.put_translation(
+                        cache_key,
+                        translation,
+                        ttl_seconds=CACHE_TTL_SECONDS,
+                        expected_generation=expected_generation,
+                        original_text=text,
+                        preference_snapshot=preference_snapshot,
+                        learning_snapshot=learning_snapshot,
+                    )
+                except (sqlite3.Error, OSError) as error:
+                    logger.warning("缓存写入失败，重新核对生效的翻译条件：%s", type(error).__name__)
+                    cache.ensure_preferences_current(preference_snapshot)
+                    cache.ensure_learning_current(learning_snapshot)
+            else:
+                cache.ensure_preferences_current(preference_snapshot)
+                cache.ensure_learning_current(learning_snapshot)
+        except (PreferencesChanged, PreferencesUnavailable) as error:
+            raise _preferences_error(error) from error
+        except (LearningChanged, LearningUnavailable) as error:
+            raise _learning_error(error) from error
+        if saved:
+            try:
                 cache.cleanup(max_entries=CACHE_MAX_ENTRIES)
-        except (sqlite3.Error, OSError) as error:
-            logger.warning("缓存写入或清理失败，保留模型译文：%s", type(error).__name__)
+            except (sqlite3.Error, OSError) as error:
+                logger.warning("缓存清理失败，保留模型译文：%s", type(error).__name__)
 
+    learn_after_response()
     return {"translation": translation, "source": "model"}
 
 

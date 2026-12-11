@@ -285,7 +285,9 @@
     if (uiEntries.has(task.target) || failedUi.has(task.target) || !validUi(task)) return;
     const original = task.read();
     const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text: original.trim() });
-    if (!result?.ok) throw new Error(result?.error || '翻译请求失败');
+    if (!result?.ok) {
+      throw Object.assign(new Error(result?.error || '翻译请求失败'), { status: result?.status });
+    }
     if (stopped || !validUi(task) || task.read() !== original) return;
     const record = { ...task, original, translation: original.match(/^\s*/)[0] + result.translation + original.match(/\s*$/)[0] };
     // For options without a value attribute, text is also the submitted value: preserve it.
@@ -300,11 +302,14 @@
 
   function progress(message) {
     const failures = failedProse.size + failedUi.size;
+    const changed = failures && (paused || !running) &&
+      [...failedProse.values(), ...failedUi.values()].find(record => record.changed)?.changed;
     const waiting = document.hidden ? '等待回到页面后继续' : '等待继续处理';
     const state = paused ? '已暂停' : running ? '翻译中' : pending.length || uiPending.length
       ? waiting : failures ? '部分内容翻译失败，点击“重试失败”'
       : '当前已展示内容处理完成（展开或加载后继续）';
-    $('#status').textContent = message || ('已翻译 ' + (entries.size + uiEntries.size) + ' 处' +
+    $('#status').textContent = message || (changed && changed + ' 点击“重试失败”。') ||
+      ('已翻译 ' + (entries.size + uiEntries.size) + ' 处' +
       (failures ? ' · 失败 ' + failures + ' 段' : '') +
       ' · ' + state);
     $('#pause').textContent = paused ? '继续' : '暂停';
@@ -393,7 +398,7 @@
         catch (error) {
           if (stopped) break;
           if (location.href !== pageUrl || !validUi(task) || task.read() !== original) { schedule(); continue; }
-          failedUi.set(task.target, { task, original, pageUrl });
+          failedUi.set(task.target, { task, original, pageUrl, changed: error.status === 409 && error.message });
           consecutiveErrors++;
           if (consecutiveErrors >= 2 || /Key|余额|配置/.test(error.message)) paused = true;
           progress(error.message + (paused ? ' 点击继续可重试。' : ''));
@@ -407,8 +412,11 @@
       const text = sourceText(element);
       const context = buildProseContext(element);
       try {
-        const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text, context });
-        if (!result?.ok) throw new Error(result?.error || '扩展连接中断，请重新加载扩展并刷新网页。');
+        const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text, context, prose: true });
+        if (!result?.ok) {
+          throw Object.assign(new Error(result?.error || '扩展连接中断，请重新加载扩展并刷新网页。'),
+            { status: result?.status });
+        }
         if (stopped) break;
         // Off-screen replies are usable; hidden/folded or changed content is not.
         if (!isDisplayed(element) || !eligible(element)) continue;
@@ -424,7 +432,7 @@
         if (stopped) break;
         if (location.href !== pageUrl || !isDisplayed(element) || !eligible(element) ||
             sourceText(element) !== text || buildProseContext(element) !== context) { schedule(); continue; }
-        failedProse.set(element, { text, context, pageUrl });
+        failedProse.set(element, { text, context, pageUrl, changed: error.status === 409 && error.message });
         consecutiveErrors++;
         if (consecutiveErrors >= 2 || /Key|余额|配置/.test(error.message)) paused = true;
         progress(error.message + (paused ? ' 点击继续可重试。' : ''));
