@@ -30,6 +30,8 @@ node_modules/
 !/artifacts/dashboard-cache.png
 
 # OS and editor temporary files
+/.idea/
+/.vscode/
 .DS_Store
 Thumbs.db
 Desktop.ini
