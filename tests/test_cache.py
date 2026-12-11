@@ -35,7 +35,7 @@ KEY_INPUT = {
     "context": "Garden care.",
     "target": "简体中文", "api_type": "openai",
     "base_url": "https://model.example.invalid/v1",
-    "model": "mock-model", "prompt_version": "2",
+    "model": "mock-model", "prompt_version": service.PROMPT_VERSION,
 }
 
 
@@ -73,7 +73,7 @@ class CacheKeyTests(unittest.TestCase):
             "text": "Check the soil before watering.", "context": "Different context.",
             "target": "日本語", "api_type": "anthropic",
             "base_url": "https://other.example.invalid/v1", "model": "another-model",
-            "prompt_version": "3", "preferences_fingerprint": "confirmed-preference",
+            "prompt_version": "future-prompt", "preferences_fingerprint": "confirmed-preference",
         }
         changed_keys = set()
         for field, value in changes.items():
@@ -256,6 +256,30 @@ class CacheRouteTests(TemporaryCacheCase):
         self.assert_source(self.post(), "cache")
         self.assertEqual(self.factory.call_count, 1)
         self.assertEqual(self.complete.call_count, 1)
+
+    def test_prompt_upgrade_recomputes_translation_without_removing_previous_cache(self):
+        previous_key = make_cache_key(**(KEY_INPUT | {"prompt_version": "2"}))
+        self.save(previous_key, "旧版提示词的译文")
+        self.assert_source(self.post(), "model")
+        self.assert_source(self.post(), "cache")
+        self.assertEqual(self.cache.get_translation(previous_key), "旧版提示词的译文")
+        self.assertEqual(self.complete.call_count, 1)
+
+    def test_selection_context_reaches_distinct_prompt_without_using_page_cache(self):
+        context = "So FastAPI gives you data validation."
+        payload = {"text": "you data validation.", "context": context}
+        self.assert_source(self.post(payload | {
+            "document": {"kind": "prose", "url": self.payload["page_scope"]},
+        }), "model")
+        general = self.complete.call_args.args[0]
+        self.assert_source(self.post(payload | {
+            "document": {"kind": "selection", "url": self.payload["page_scope"]},
+        }), "model")
+        selection = self.complete.call_args.args[0]
+        self.assertEqual(selection[1], general[1])
+        self.assertNotIn("受益对象", general[0]["content"])
+        self.assertIn("受益对象", selection[0]["content"])
+        self.assertEqual(len(self.rows()), 1)
 
     def test_preference_management_requires_authorized_origin_and_preserves_records_on_conflict(self):
         origin = "chrome-extension://" + "a" * 32
@@ -538,19 +562,58 @@ class CacheRouteTests(TemporaryCacheCase):
         self.assertEqual(self.factory.call_count, 1)
 
     def test_invalid_or_failed_model_results_are_not_cached(self):
-        for result in (None, "", " \t", RuntimeError("simulated model failure"),
+        for result in (None, "", " \t", '{"text":"模拟模型译文"}', RuntimeError("simulated model failure"),
                        ValueError("译文被截断，请缩短文本后重试。")):
             with self.subTest(result=repr(result)):
+                self.complete.reset_mock()
                 self.complete.side_effect = result if isinstance(result, Exception) else None
                 self.complete.return_value = result
                 with self.assertLogs(service.logger, level="WARNING"):
                     response = self.post()
                 self.assertEqual(response.status_code, 502)
+                self.assertEqual(self.complete.call_count, 1 if isinstance(result, Exception) else 2)
                 self.assertEqual(self.rows(), [])
         self.complete.side_effect = None
         self.complete.return_value = "模拟模型译文"
         self.assert_source(self.post(), "model")
         self.assert_source(self.post(), "cache")
+
+    def test_invalid_cached_and_model_output_are_replaced_only_after_a_valid_retry(self):
+        key = make_cache_key(**KEY_INPUT)
+        invalid = '{"text":"模拟模型译文"}'
+        self.save(key, invalid)
+        self.complete.side_effect = [invalid, "模拟模型译文"]
+
+        self.assert_source(self.post(), "model")
+        self.assertEqual(self.complete.call_count, 2)
+        self.assertEqual(self.factory.call_args.kwargs["timeout_seconds"], service.TRANSLATION_RETRY_TIMEOUT_SECONDS)
+        self.assertEqual(self.cache.get_translation(key), "模拟模型译文")
+        self.assert_source(self.post(), "cache")
+        self.assertEqual(self.complete.call_count, 2)
+
+    def test_connection_retry_returns_and_caches_a_valid_translation(self):
+        self.complete.side_effect = [ConnectionResetError("disconnected"), "模拟模型译文"]
+        self.assert_source(self.post(), "model")
+        self.assertEqual(self.complete.call_count, 2)
+        self.assertEqual(self.complete.call_args_list[0], self.complete.call_args_list[1])
+        self.assert_source(self.post(), "cache")
+        self.assertEqual(self.complete.call_count, 2)
+
+    def test_model_connection_and_format_failures_share_one_retry(self):
+        invalid = '{"text":"模拟模型译文"}'
+        for attempts, expected_detail in (
+            ([ConnectionResetError("disconnected"), invalid], "译文被包在 JSON 对象里"),
+            ([invalid, ConnectionResetError("disconnected")], "无法连接模型服务"),
+        ):
+            with self.subTest(expected_detail=expected_detail):
+                self.complete.reset_mock()
+                self.complete.side_effect = attempts
+                with self.assertLogs(service.logger, level="WARNING"):
+                    response = self.post()
+                self.assertEqual(response.status_code, 502)
+                self.assertIn(expected_detail, response.json()["detail"])
+                self.assertEqual(self.complete.call_count, 2)
+                self.assertEqual(self.rows(), [])
 
     def test_cache_read_failures_fall_back_without_attempting_write(self):
         for method, failure in (("get_settings", sqlite3.DatabaseError("simulated")),

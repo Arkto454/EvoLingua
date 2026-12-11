@@ -1,7 +1,7 @@
 """Model failure diagnostics with mocked completions; no database or network calls."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -27,16 +27,16 @@ class ServiceErrorTests(unittest.TestCase):
             headers={"Authorization": "Bearer HEADER_SENTINEL"},
         )
 
-    def post_failure(self, error, *, setup=False):
-        def fail(_messages):
-            raise error
-
+    def post_failure(self, error, *, setup=False, retry=False):
+        fail = Mock(side_effect=error)
         with patch.object(service, "make_completer", side_effect=error if setup else None,
                           return_value=fail), \
-                patch.object(service, "perf_counter", side_effect=[100.0, 125.125]), \
+                patch.object(service, "perf_counter", side_effect=[100.0, 101.0, 125.125]
+                             if retry else [100.0, 125.125]), \
                 self.assertLogs(service.logger, level="WARNING") as logs:
             response = self.client.post("/translate", json=self.payload,
                                         headers={"Origin": service.LOCAL_ORIGIN})
+        self.assertEqual(fail.call_count, 0 if setup else (2 if retry else 1))
         self.assertEqual(len(logs.records), 1)
         record = logs.records[0]
         self.assertIsNone(record.exc_info)
@@ -57,25 +57,47 @@ class ServiceErrorTests(unittest.TestCase):
         self.assertIn("cause=ReadTimeout", log)
         self.assertIn("upstream_status=-", log)
 
-    def test_sdk_wrapped_connection_failure_is_identified(self):
+    def test_two_sdk_wrapped_connection_failures_end_with_the_connection_error(self):
         error = APIConnectionError(message="ERROR_SENTINEL", request=self.request)
         error.__cause__ = httpx.ConnectError("ERROR_SENTINEL", request=self.request)
-        response, log = self.post_failure(error)
+        response, log = self.post_failure(error, retry=True)
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json()["detail"], "无法连接模型服务，请检查网络或代理后重试。")
         self.assertIn("cause=ConnectError", log)
 
     def test_direct_transport_errors_are_identified(self):
-        for error, expected in (
-            (TimeoutError("ERROR_SENTINEL"), "模型服务响应超时，请稍后重试。"),
-            (httpx.ConnectTimeout("ERROR_SENTINEL"), "模型服务响应超时，请稍后重试。"),
-            (ConnectionError("ERROR_SENTINEL"), "无法连接模型服务，请检查网络或代理后重试。"),
-            (httpx.ProxyError("ERROR_SENTINEL"), "无法连接模型服务，请检查网络或代理后重试。"),
+        for error, expected, retry in (
+            (TimeoutError("ERROR_SENTINEL"), "模型服务响应超时，请稍后重试。", False),
+            (httpx.ConnectTimeout("ERROR_SENTINEL"), "模型服务响应超时，请稍后重试。", False),
+            (ConnectionError("ERROR_SENTINEL"), "无法连接模型服务，请检查网络或代理后重试。", True),
+            (httpx.ProxyError("ERROR_SENTINEL"), "无法连接模型服务，请检查网络或代理后重试。", False),
         ):
             with self.subTest(error=type(error).__name__):
-                response, _ = self.post_failure(error)
+                response, _ = self.post_failure(error, retry=retry)
                 self.assertEqual(response.status_code, 502)
                 self.assertEqual(response.json()["detail"], expected)
+
+    def test_connection_retry_uses_only_the_remaining_time(self):
+        complete = Mock(side_effect=[httpx.ReadError("lost response"), "轻轻浇水。"])
+        with patch.object(service, "make_completer", return_value=complete) as factory, \
+                patch.object(service, "perf_counter", side_effect=[100.0, 130.0]):
+            response = self.client.post("/translate", json=self.payload,
+                                        headers={"Origin": service.LOCAL_ORIGIN})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(factory.call_args.kwargs["timeout_seconds"], 3.0)
+        self.assertEqual(complete.call_args_list[0], complete.call_args_list[1])
+
+    def test_connection_retry_is_skipped_when_time_budget_is_spent(self):
+        complete = Mock(side_effect=httpx.ConnectError("no connection"))
+        with patch.object(service, "make_completer", return_value=complete) as factory, \
+                patch.object(service, "perf_counter", side_effect=[100.0, 133.0, 133.0]), \
+                self.assertLogs(service.logger, level="WARNING"):
+            response = self.client.post("/translate", json=self.payload,
+                                        headers={"Origin": service.LOCAL_ORIGIN})
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()["detail"], "无法连接模型服务，请检查网络或代理后重试。")
+        factory.assert_called_once()
+        complete.assert_called_once()
 
     def test_upstream_status_is_logged_separately_from_local_502(self):
         messages = {

@@ -1,4 +1,8 @@
-def make_openai_completer(*, base_url, model, api_key):
+CLOUD_TIMEOUT_SECONDS = 25.0
+OLLAMA_TIMEOUT_SECONDS = 120.0
+
+
+def make_openai_completer(*, base_url, model, api_key, timeout_seconds=CLOUD_TIMEOUT_SECONDS):
     from urllib.parse import urlsplit
 
     from openai import OpenAI
@@ -6,7 +10,7 @@ def make_openai_completer(*, base_url, model, api_key):
     client = OpenAI(
         base_url=base_url,
         api_key=api_key,
-        timeout=25.0,
+        timeout=timeout_seconds,
         max_retries=0,
     )
 
@@ -46,13 +50,13 @@ def _split_messages(messages):
     return "\n\n".join(system_parts), conversation
 
 
-def make_anthropic_completer(*, base_url, model, api_key):
+def make_anthropic_completer(*, base_url, model, api_key, timeout_seconds=CLOUD_TIMEOUT_SECONDS):
     from anthropic import Anthropic
 
     client = Anthropic(
         base_url=base_url,
         api_key=api_key,
-        timeout=25.0,
+        timeout=timeout_seconds,
         max_retries=0,
     )
 
@@ -84,7 +88,7 @@ def make_anthropic_completer(*, base_url, model, api_key):
     return complete
 
 
-def make_gemini_completer(*, base_url, model, api_key):
+def make_gemini_completer(*, base_url, model, api_key, timeout_seconds=CLOUD_TIMEOUT_SECONDS):
     from google import genai
     from google.genai import types
 
@@ -92,7 +96,7 @@ def make_gemini_completer(*, base_url, model, api_key):
         api_key=api_key,
         http_options=types.HttpOptions(
             base_url=base_url,
-            timeout=25000,
+            timeout=round(timeout_seconds * 1000),
         ),
     )
 
@@ -131,12 +135,12 @@ def make_gemini_completer(*, base_url, model, api_key):
     return complete
 
 
-def make_ollama_completer(*, base_url, model):
+def make_ollama_completer(*, base_url, model, timeout_seconds=OLLAMA_TIMEOUT_SECONDS):
     from ollama import Client
 
     client = Client(
         host=base_url or "http://127.0.0.1:11434",
-        timeout=120.0,
+        timeout=timeout_seconds,
     )
 
     def complete(messages):
@@ -157,12 +161,14 @@ def make_ollama_completer(*, base_url, model):
     return complete
 
 
-def make_completer(*, api_type, model, base_url=None, api_key=None):
+def make_completer(*, api_type, model, base_url=None, api_key=None, timeout_seconds=None):
+    timeout_options = {} if timeout_seconds is None else {"timeout_seconds": timeout_seconds}
     if api_type == "openai":
         return make_openai_completer(
             base_url=base_url,
             model=model,
             api_key=api_key,
+            **timeout_options,
         )
 
     if api_type == "anthropic":
@@ -170,6 +176,7 @@ def make_completer(*, api_type, model, base_url=None, api_key=None):
             base_url=base_url,
             model=model,
             api_key=api_key,
+            **timeout_options,
         )
 
     if api_type == "gemini":
@@ -177,12 +184,14 @@ def make_completer(*, api_type, model, base_url=None, api_key=None):
             base_url=base_url,
             model=model,
             api_key=api_key,
+            **timeout_options,
         )
 
     if api_type == "ollama":
         return make_ollama_completer(
             base_url=base_url,
             model=model,
+            **timeout_options,
         )
 
     raise ValueError(f"不支持的接口类型：{api_type}")

@@ -4,7 +4,9 @@ import logging
 import os
 import re
 import sqlite3
+from ssl import SSLError
 from contextlib import asynccontextmanager, contextmanager
+from functools import partial
 from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
@@ -19,9 +21,12 @@ from .cache import (
     SQLiteCache, make_cache_key,
 )
 from .learning import DocumentSource, Observation, observe_document, recall_sources, resolve_document, visible_words
-from .model_provider import make_completer
+from .model_provider import CLOUD_TIMEOUT_SECONDS, OLLAMA_TIMEOUT_SECONDS, make_completer
 from .preferences import PreferenceSnapshot, make_preferences_fingerprint, resolve_preferences
-from .translator import PREFERENCES_PROMPT_VERSION, PROMPT_VERSION, SENSE_HINTS_PROMPT_VERSION, translate
+from .translator import (
+    PREFERENCES_PROMPT_VERSION, PROMPT_VERSION, SENSE_HINTS_PROMPT_VERSION,
+    TranslationFormatError, translate, translation_format_error,
+)
 
 
 HOST = "127.0.0.1"
@@ -31,6 +36,8 @@ EXTENSION_ORIGIN = re.compile(r"chrome-extension://[a-p]{32}")
 CACHE_WRITE_EXTENSION_ORIGIN = os.environ.get("EVOLINGUA_EXTENSION_ORIGIN", "").strip()
 CACHE_MAX_ENTRIES = 5_000
 CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
+# The extension allows 10 seconds beyond the initial provider timeout.
+TRANSLATION_RETRY_TIMEOUT_SECONDS = 8.0
 
 logger = logging.getLogger(__name__)
 cache = SQLiteCache()
@@ -268,24 +275,39 @@ def delete_learning(request: Request, memory_id: int = Path(gt=0, le=2**63 - 1))
     return Response(status_code=204)
 
 
-def _model_error_details(error):
+def _model_error_causes(error):
     # SDKs wrap transport errors; inspect explicit causes without logging their contents.
     causes = []
     current = error
     while current is not None and all(current is not cause for cause in causes):
         causes.append(current)
         current = current.__cause__
+    return causes
 
-    status = None
+
+def _model_error_status(causes):
     for cause in causes:
         response = getattr(cause, "response", None)
         for value in (getattr(cause, "status_code", None), getattr(cause, "code", None),
                       getattr(response, "status_code", None)):
             if type(value) is int and 100 <= value <= 599:
-                status = value
-                break
-        if status is not None:
-            break
+                return value
+    return None
+
+
+def _retryable_model_connection(error):
+    causes = _model_error_causes(error)
+    if _model_error_status(causes) is not None or any(
+        isinstance(cause, (TimeoutError, httpx.TimeoutException, httpx.ProxyError, SSLError)) for cause in causes
+    ):
+        return False
+    return any(isinstance(cause, (ConnectionError, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
+               for cause in causes)
+
+
+def _model_error_details(error):
+    causes = _model_error_causes(error)
+    status = _model_error_status(causes)
 
     messages = {
         401: "API Key 无效。",
@@ -306,7 +328,8 @@ def _model_error_details(error):
         detail = "模型服务响应超时，请稍后重试。"
     elif status is not None:
         detail = f"模型服务返回 HTTP {status}，请稍后重试。"
-    elif any(isinstance(cause, (ConnectionError, httpx.NetworkError, httpx.ProxyError)) for cause in causes):
+    elif any(isinstance(cause, (ConnectionError, httpx.NetworkError, httpx.ProxyError, httpx.RemoteProtocolError))
+             for cause in causes):
         detail = "无法连接模型服务，请检查网络或代理后重试。"
     else:
         detail = "模型请求失败，请查看本机服务日志后重试。"
@@ -387,8 +410,9 @@ def translate_request(payload: TranslationRequest, request: Request, background_
         if observations and learning_snapshot is not None and learning_snapshot.revision is not None:
             background_tasks.add_task(_record_observations, cache, document, observations, learning_snapshot.revision)
 
+    selection = payload.document is not None and payload.document.kind == "selection"
     page_scope = None
-    if payload.page_scope and (payload.document is None or payload.document.kind != "selection"):
+    if payload.page_scope and not selection:
         try:
             page_url = urlsplit(payload.page_scope)
             if page_url.scheme in ("http", "https") and page_url.hostname:
@@ -432,7 +456,7 @@ def translate_request(payload: TranslationRequest, request: Request, background_
             cache_key = None
             logger.warning("缓存读取失败，改用模型：%s", type(error).__name__)
 
-    if cached_translation is not None:
+    if cached_translation is not None and not translation_format_error(text, cached_translation):
         try:
             cache.ensure_preferences_current(preference_snapshot)
             cache.ensure_learning_current(learning_snapshot)
@@ -444,17 +468,31 @@ def translate_request(payload: TranslationRequest, request: Request, background_
         return {"translation": cached_translation, "source": "cache"}
 
     started = perf_counter()
+    model_timeout = OLLAMA_TIMEOUT_SECONDS if payload.api_type == "ollama" else CLOUD_TIMEOUT_SECONDS
+    deadline = started + model_timeout + TRANSLATION_RETRY_TIMEOUT_SECONDS
+    completer = partial(
+        make_completer,
+        api_type=payload.api_type,
+        model=model,
+        base_url=base_url,
+        api_key=api_key,
+    )
+
+    def retry_complete(messages, error):
+        if not isinstance(error, TranslationFormatError) and not _retryable_model_connection(error):
+            raise error
+        timeout = min(TRANSLATION_RETRY_TIMEOUT_SECONDS, deadline - perf_counter())
+        if timeout < 1.0:
+            raise error
+        return completer(timeout_seconds=timeout)(messages)
+
     try:
-        complete = make_completer(
-            api_type=payload.api_type,
-            model=model,
-            base_url=base_url,
-            api_key=api_key,
-        )
         translation = translate(
-            text, payload.target, complete=complete, context=context,
+            text, payload.target, complete=completer(), context=context,
+            selection=selection and payload.operation == "translate",
             preferences=preference_snapshot.terms if preference_snapshot is not None else None,
             sense_hints=sense_hints,
+            retry_complete=retry_complete,
         )
     except Exception as error:
         local_status, detail, upstream_status, cause_type = _model_error_details(error)

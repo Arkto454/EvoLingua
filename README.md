@@ -311,6 +311,33 @@ python -B -m unittest discover -s tests -p test_page_translation.py -v
 
 该脚本使用临时页面、隔离浏览器和模拟响应，不使用真实 Key。
 
+### 固定样本质量与 Token 开销评测
+
+[评测脚本](tests/benchmark_translation.py) 从 Git 提交 `5665a7f` 读取旧版提示词，从当前代码生成新版消息。质量实验使用相同的 DeepSeek 模型和目标语言，直接请求模型。样本的 `context` 有内容时，再运行一组带网页上下文的新版请求。首轮计划为 30 份原文，其中 12 份填入实际随翻译发出的上下文，合计 72 次模型调用。
+
+样本使用 UTF-8 JSONL。每行包含唯一 `id`、`category`、来源 `url`、待译 `text` 和 `checks`，需要额外做上下文对照的行再填 `context`。类别为 `ordinary`、`technical`、`selection` 或 `structure`。下面是一条格式示例，正式评测时使用预先锁定的样本。
+
+```json
+{"id":"demo-01","category":"technical","url":"https://example.test/docs/commands","text":"Run the command only after the file exists.","context":"","checks":["保留先有文件、再执行命令的条件"]}
+```
+
+在项目根目录运行，使用已安装的 Python 后端依赖和 Node.js。实际请求前在当前终端设置 `DEEPSEEK_API_KEY`。示例路径下的样本和序列文件需在开跑前准备好；`--dry-run` 可以先核对分组和调用数。
+
+```powershell
+python -B tests/benchmark_translation.py quality --samples artifacts/benchmark-samples.jsonl --out artifacts/quality-run --dry-run
+python -B tests/benchmark_translation.py quality --samples artifacts/benchmark-samples.jsonl --out artifacts/quality-run
+python -B tests/benchmark_translation.py report --out artifacts/quality-run
+```
+
+质量结果逐次保存在 `quality.json`。同一输入和输出目录再次运行时，只补未完成或失败的请求。人工先看 `review.md`，按其中的规则填 `scores.csv`，再运行 `report` 解盲并汇总 `ΔQ`、错误恢复率、新增错误率和 API 实际返回的 Token。评分前保留 `blind_key.json`，待评分完成再查看。
+
+成本评测读取一个 UTF-8 序列文件，每行是一个样本 ID，可按真实访问顺序重复。选用原本会走整页缓存的样本，划词与手动试译仍按产品规则跳过缓存。脚本对相同序列分别在空的临时 SQLite 上关闭和开启精确缓存，保存请求来源、服务商 Token 和 TSR。PRD 的自适应增量收益需要独立的自适应缓存策略。
+
+```powershell
+python -B tests/benchmark_translation.py cost --samples artifacts/benchmark-samples.jsonl --sequence artifacts/benchmark-sequence.txt --out artifacts/cost-run --dry-run
+python -B tests/benchmark_translation.py cost --samples artifacts/benchmark-samples.jsonl --sequence artifacts/benchmark-sequence.txt --out artifacts/cost-run
+```
+
 ## 项目结构
 
 ```text
