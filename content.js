@@ -338,7 +338,10 @@
   function forget(element, record) {
     reveal(record); record.box.remove(); entries.delete(element);
   }
-  function addFeedback(element, record, translation, feedback, pageUrl) {
+  function prosePageUrl() {
+    return location.href.split('#', 1)[0];
+  }
+  function addFeedback(element, record, translation, feedback) {
     const controls = record.box.attachShadow({ mode: 'open' });
     controls.innerHTML = `<style>
       button{margin-inline-start:.75em;padding:1px 5px;font:12px/1.5 system-ui;color:inherit;background:transparent;border:1px solid currentColor;border-radius:4px;cursor:pointer}
@@ -349,7 +352,7 @@
     const status = controls.querySelector('[role="status"]');
     let marked = false;
     button.addEventListener('click', async event => {
-      if (!event.isTrusted || stopped || location.href !== pageUrl ||
+      if (!event.isTrusted || stopped || prosePageUrl() !== record.pageUrl ||
           entries.get(element) !== record || sourceText(element) !== record.text) return;
       if (marked) {
         forget(element, record);
@@ -375,11 +378,11 @@
     });
   }
   function render(element, text, { translation, feedback }, pageUrl) {
-    const record = { text, hidden: [], wrappers: [], box: document.createElement('span') };
+    const record = { text, pageUrl, hidden: [], wrappers: [], box: document.createElement('span') };
     record.box.dataset.evolingua = 'translation';
     record.box.className = 'evolingua-translation';
     record.box.textContent = translation;
-    if (feedback) addFeedback(element, record, translation, feedback, pageUrl);
+    if (feedback) addFeedback(element, record, translation, feedback);
     element.append(record.box); entries.set(element, record);
     if (only) hideSource(element, record);
   }
@@ -391,19 +394,22 @@
   const viewportObserver = new IntersectionObserver(schedule, { rootMargin: '0px', threshold: 0 });
   function scan() {
     if (stopped) return;
+    const pageUrl = prosePageUrl();
     for (const element of observed) if (!element.isConnected) {
       viewportObserver.unobserve(element); observed.delete(element);
     }
     for (const [element, record] of entries) {
       if (!element.isConnected) { forget(element, record); continue; }
-      if (sourceText(element) !== record.text) { forget(element, record); continue; }
+      if (record.pageUrl !== pageUrl || sourceText(element) !== record.text) {
+        forget(element, record); continue;
+      }
       if (record.box.parentNode !== element) {
         reveal(record); element.append(record.box);
         if (only) hideSource(element, record);
       }
     }
     for (const [element, record] of failedProse) {
-      if (record.pageUrl !== location.href || !isDisplayed(element) || !eligible(element) ||
+      if (record.pageUrl !== pageUrl || !isDisplayed(element) || !eligible(element) ||
           sourceText(element) !== record.text || buildProseContext(element) !== record.context) failedProse.delete(element);
     }
     pending = [];
@@ -445,7 +451,7 @@
       const element = pending.shift();
       // Recheck display state; scrolling alone does not invalidate the queue.
       if (!isDisplayed(element) || !eligible(element) || entries.has(element) || failedProse.has(element)) continue;
-      const pageUrl = location.href;
+      const pageUrl = prosePageUrl();
       const text = sourceText(element);
       const context = buildProseContext(element);
       try {
@@ -457,7 +463,7 @@
         if (stopped) break;
         // Off-screen replies are usable; hidden/folded or changed content is not.
         if (!isDisplayed(element) || !eligible(element)) continue;
-        if (location.href !== pageUrl || sourceText(element) !== text ||
+        if (prosePageUrl() !== pageUrl || sourceText(element) !== text ||
             buildProseContext(element) !== context) {
           // Re-scan even when only the SPA URL changed, without a DOM mutation.
           schedule();
@@ -467,7 +473,7 @@
         consecutiveErrors = 0; progress();
       } catch (error) {
         if (stopped) break;
-        if (location.href !== pageUrl || !isDisplayed(element) || !eligible(element) ||
+        if (prosePageUrl() !== pageUrl || !isDisplayed(element) || !eligible(element) ||
             sourceText(element) !== text || buildProseContext(element) !== context) { schedule(); continue; }
         failedProse.set(element, { text, context, pageUrl, changed: error.status === 409 && error.message });
         consecutiveErrors++;
@@ -496,6 +502,7 @@
   document.addEventListener('input', schedule, true);
   document.addEventListener('visibilitychange', schedule);
   window.addEventListener('resize', schedule);
+  window.navigation?.addEventListener('currententrychange', schedule);
 
   function retryFailures() {
     failedProse.clear(); failedUi.clear(); consecutiveErrors = 0;
@@ -556,6 +563,7 @@
     document.removeEventListener('input', schedule, true);
     document.removeEventListener('visibilitychange', schedule);
     window.removeEventListener('resize', schedule);
+    window.navigation?.removeEventListener('currententrychange', schedule);
     window.removeEventListener('resize', keepBallInBounds);
     for (const [element, record] of entries) forget(element, record);
     for (const record of uiEntries.values()) restoreUi(record);

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from backend import cache as cache_module, service
 from backend.cache import SQLiteCache, make_cache_key
+from backend.model_provider import make_openai_completer
 from backend.preferences import make_preferences_fingerprint
 
 
@@ -257,6 +259,34 @@ class CacheRouteTests(TemporaryCacheCase):
         self.assert_source(self.post(), "cache")
         self.assertEqual(self.factory.call_count, 1)
         self.assertEqual(self.complete.call_count, 1)
+
+    def test_openai_incomplete_output_is_rejected_before_caching(self):
+        choice = SimpleNamespace(finish_reason=None, message=SimpleNamespace(content="部分译文"))
+        client = Mock()
+        complete = client.chat.completions.create
+        complete.return_value = SimpleNamespace(choices=[choice])
+        with patch("openai.OpenAI", return_value=client):
+            self.factory.return_value = make_openai_completer(
+                base_url=self.payload["base_url"], model=self.payload["model"], api_key="mock-key",
+            )
+
+        for reason, detail in (
+            ("content_filter", "模型未正常完成翻译，请重试。"),
+            ("tool_calls", "模型未正常完成翻译，请重试。"),
+            ("length", "译文被截断，请缩短文本后重试。"),
+        ):
+            with self.subTest(reason=reason), self.assertLogs(service.logger, level="WARNING"):
+                choice.finish_reason = reason
+                response = self.post()
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(response.json()["detail"], detail)
+                self.assertEqual(self.rows(), [])
+
+        choice.finish_reason = "stop"
+        choice.message.content = "模拟模型译文"
+        self.assert_source(self.post(), "model")
+        self.assert_source(self.post(), "cache")
+        self.assertEqual(complete.call_count, 4)
 
     def test_prompt_upgrade_recomputes_translation_without_removing_previous_cache(self):
         previous_key = make_cache_key(**(KEY_INPUT | {"prompt_version": "2"}))

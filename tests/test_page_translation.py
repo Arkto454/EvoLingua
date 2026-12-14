@@ -173,8 +173,11 @@ class DisplayedPageTests(unittest.TestCase):
         self.inject()
         self.done()
         translated = self.page.locator("#top .evolingua-translation")
+        translated.evaluate("element => { window.savedTranslation = element; }")
+        self.page.evaluate("location.hash = '#top'")
         translated.get_by_role("button", name="标记不准确").click()
         expect(translated.get_by_role("status")).to_have_text("已标记不准确")
+        self.assertTrue(translated.evaluate("element => element === window.savedTranslation"))
         before = len(self.calls())
         translated.get_by_role("button", name="重译本段").click()
         expect(translated.get_by_role("button", name="标记不准确")).to_be_visible()
@@ -199,8 +202,22 @@ class DisplayedPageTests(unittest.TestCase):
         expect(result.get_by_role("button", name="标记不准确")).to_be_visible()
         self.assertIsNone(self.calls()[-1]["page_scope"])
         feedbacks = self.worker.evaluate("__feedbacks")
-        self.assertEqual([(row["kind"], row["text"], row["page_url"]) for row in feedbacks],
-                         [(kind, text, self.page.url) for kind in ("prose", "selection")])
+        self.assertEqual([(row["kind"], row["text"], row["page_url"].split("#", 1)[0]) for row in feedbacks],
+                         [(kind, text, self.page.url.split("#", 1)[0]) for kind in ("prose", "selection")])
+
+    def test_spa_navigation_refreshes_existing_prose_without_dom_changes(self):
+        text = self.page.locator("#top").inner_text()
+        self.inject()
+        self.done()
+        translation = self.page.locator("#top .evolingua-translation")
+        translation.evaluate("element => { window.savedTranslation = element; }")
+        before = sum(call["text"] == text for call in self.calls())
+        self.page.evaluate("history.pushState({}, '', '/next-prose-route')")
+        self.page.wait_for_function("""() => {
+            const current = document.querySelector('#top .evolingua-translation');
+            return current && current !== window.savedTranslation;
+        }""")
+        self.assertEqual(sum(call["text"] == text for call in self.calls()), before + 1)
 
     def test_dashboard_feedback_review_and_delete(self):
         extension = self.worker.url.split("/")[2]

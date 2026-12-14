@@ -32,6 +32,8 @@ def make_openai_completer(*, base_url, model, api_key, timeout_seconds=CLOUD_TIM
         choice = response.choices[0]
         if choice.finish_reason == "length":
             raise ValueError("译文被截断，请缩短文本后重试。")
+        if choice.finish_reason != "stop":
+            raise ValueError("模型未正常完成翻译，请重试。")
         return choice.message.content
 
     return complete
