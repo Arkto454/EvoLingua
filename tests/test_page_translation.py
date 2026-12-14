@@ -152,6 +152,111 @@ class DisplayedPageTests(unittest.TestCase):
     def restore(self):
         self.page.locator("#evolingua-toolbar").get_by_role("button", name="恢复原文", exact=True).click()
 
+    def test_reading_feedback_marks_then_retranslates_only_the_selected_result(self):
+        self.worker.evaluate("""() => {
+            const translate = fetch;
+            globalThis.__feedbacks = [];
+            globalThis.fetch = async (url, options) => {
+                if (url.endsWith('/feedback/inaccurate')) {
+                    __feedbacks.push(JSON.parse(options.body));
+                    return new Response(null, {status: 204});
+                }
+                const response = await translate(url, options);
+                const data = await response.json();
+                if (response.ok) data.feedback = {id: crypto.randomUUID(), cache_id: null};
+                return new Response(JSON.stringify(data), {
+                    status: response.status, headers: {'Content-Type': 'application/json'}
+                });
+            };
+        }""")
+        text = self.page.locator("#top").inner_text()
+        self.inject()
+        self.done()
+        translated = self.page.locator("#top .evolingua-translation")
+        translated.get_by_role("button", name="标记不准确").click()
+        expect(translated.get_by_role("status")).to_have_text("已标记不准确")
+        before = len(self.calls())
+        translated.get_by_role("button", name="重译本段").click()
+        expect(translated.get_by_role("button", name="标记不准确")).to_be_visible()
+        self.assertEqual([call["text"] for call in self.calls()[before:]], [text])
+        self.restore()
+
+        self.worker.evaluate("""async url => {
+            const tab = (await chrome.tabs.query({})).find(tab => tab.url === url);
+            await chrome.scripting.executeScript({target:{tabId:tab.id},files:['selection.js']});
+        }""", self.page.url)
+        self.page.locator("#top").evaluate("""element => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        }""")
+        self.page.get_by_role("button", name="翻译选中文字").click()
+        result = self.page.get_by_role("region", name="划词翻译结果")
+        result.get_by_role("button", name="标记不准确").click()
+        expect(result.get_by_text("已标记不准确", exact=True)).to_be_visible()
+        result.get_by_role("button", name="重新翻译").click()
+        expect(result.get_by_role("button", name="标记不准确")).to_be_visible()
+        self.assertIsNone(self.calls()[-1]["page_scope"])
+        feedbacks = self.worker.evaluate("__feedbacks")
+        self.assertEqual([(row["kind"], row["text"], row["page_url"]) for row in feedbacks],
+                         [(kind, text, self.page.url) for kind in ("prose", "selection")])
+
+    def test_dashboard_feedback_review_and_delete(self):
+        extension = self.worker.url.split("/")[2]
+        store = SQLiteCache(Path(self.temporary.name) / "feedback-dashboard.sqlite3")
+        with socket.socket() as listener, patch.object(service, "cache", store), \
+                patch.object(service, "CACHE_WRITE_EXTENSION_ORIGIN", "chrome-extension://" + extension):
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(service.app, log_config=None, access_log=False))
+            server_thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            server_thread.start()
+            try:
+                deadline = time.monotonic() + 5
+                while not server.started:
+                    self.assertTrue(server_thread.is_alive())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.025)
+                store.record_feedback(request_id="d9d0ea42-a110-41c3-a85c-2d9c39bf3b69", kind="selection",
+                                      page_url="https://docs.example.invalid/read", original_text="Read a file.",
+                                      translation="读。")
+                self.worker.evaluate("""port => {
+                    globalThis.fetch = (url, options) =>
+                        globalThis.__learningNativeFetch(url.replace('127.0.0.1:8765', '127.0.0.1:' + port), options);
+                }""", port)
+                self.page.goto(f"chrome-extension://{extension}/dashboard.html#feedback")
+                self.page.locator("#feedbackEntries > li > details > summary").click()
+                expect(self.page.get_by_role("link", name="https://docs.example.invalid/read")).to_be_visible()
+                expect(self.page.get_by_text("读。", exact=True)).to_be_visible()
+                self.page.get_by_label("错误类型").select_option("漏译")
+                self.page.get_by_label("改进方案").fill("明确动作对象")
+                self.page.get_by_label("原错例的候选译文").fill("读取文件。")
+                self.page.get_by_label("原错例结论").select_option("true")
+                self.page.get_by_role("button", name="添加同类样本").click()
+                samples = self.page.get_by_role("group", name="同类新样本")
+                for sample, source, before, after in (
+                    (samples.nth(0), "Write the result.", "false", "true"),
+                    (samples.nth(1), "Save the log.", "true", "false"),
+                ):
+                    sample.get_by_label("新样本原文").fill(source)
+                    sample.get_by_label("原策略译文").fill("旧译文")
+                    sample.get_by_label("改进后译文").fill("候选译文")
+                    sample.get_by_label("原策略结论").select_option(before)
+                    sample.get_by_label("改进后结论").select_option(after)
+                self.page.get_by_role("button", name="保存复核").click()
+                self.page.get_by_text("漏译 · 明确动作对象 · 原错例已修复", exact=True).click()
+                expect(self.page.get_by_text("错误恢复 1/1（100.0%）", exact=False)).to_contain_text("新增错误 1/1")
+                self.page.reload()
+                self.page.locator("#feedbackEntries > li > details > summary").click()
+                expect(self.page.get_by_text("漏译 · 明确动作对象 · 原错例已修复", exact=True)).to_be_visible()
+                self.page.once("dialog", lambda dialog: dialog.accept())
+                self.page.get_by_role("button", name="删除这条反馈").click()
+                expect(self.page.get_by_text("暂无译文反馈。", exact=True)).to_be_visible()
+            finally:
+                server.should_exit = True
+                server_thread.join(5)
+
     def test_learning_dashboard_prose_selection_and_stale_reply(self):
         self.check_learning_in_edge("cell", "表格单元格", "Clear the cell.", [
             "Each cell belongs to a row and a column in the spreadsheet.",

@@ -8,12 +8,13 @@ from ssl import SSLError
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 from time import perf_counter
-from typing import Literal
-from urllib.parse import urlsplit
+from typing import Annotated, Literal
+from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Path, Request, Response
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import UUID4, BaseModel, Field, SecretStr, StringConstraints
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .cache import (
@@ -103,6 +104,35 @@ class CacheFeedbackRequest(CacheEntryRequest):
     translation: str = Field(min_length=1)
 
 
+class ReadingFeedbackRequest(BaseModel):
+    id: UUID4
+    cache_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    kind: Literal["prose", "selection"]
+    page_url: str = Field(min_length=1, max_length=4096)
+    text: str = Field(min_length=1, max_length=5000)
+    translation: str = Field(min_length=1)
+
+
+ReviewTranslation = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64000)]
+
+
+class FeedbackSample(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
+    before: ReviewTranslation
+    after: ReviewTranslation
+    before_ok: bool = Field(strict=True)
+    after_ok: bool = Field(strict=True)
+
+
+class FeedbackReviewRequest(BaseModel):
+    request_id: UUID4
+    issue: Literal["漏译", "词义", "术语", "指代", "格式", "其他"]
+    strategy: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    candidate: ReviewTranslation
+    fixed: bool = Field(strict=True)
+    samples: list[FeedbackSample] = Field(min_length=1)
+
+
 def check_management_origin(request: Request, resource: str) -> None:
     origin = request.headers.get("origin", "")
     if origin == LOCAL_ORIGIN:
@@ -190,6 +220,79 @@ def mark_cache_entry_inaccurate(payload: CacheFeedbackRequest, request: Request)
         raise HTTPException(503, "暂时无法移除这条译文缓存，请稍后重试。") from error
     if not removed:
         raise HTTPException(409, "这条译文已更新或不再有效，请刷新后核对。")
+    return Response(status_code=204)
+
+
+@app.post("/feedback/inaccurate", status_code=204, response_class=Response)
+def mark_reading_inaccurate(payload: ReadingFeedbackRequest, request: Request):
+    check_management_origin(request, "译文反馈")
+    if not getattr(request.app.state, "cache_ready", False):
+        raise HTTPException(503, "反馈数据库不可用，请检查本机服务日志后重启服务。")
+    try:
+        url = urlsplit(payload.page_url)
+        allowed = url.scheme in ("http", "https") and url.hostname and url.username is None
+    except ValueError:
+        allowed = False
+    if not allowed or not payload.text.strip() or not payload.translation.strip():
+        raise HTTPException(400, "无法识别这条网页译文，请刷新页面后重试。")
+    try:
+        cache.record_feedback(
+            request_id=str(payload.id), kind=payload.kind,
+            page_url=urlunsplit((url.scheme, url.netloc, url.path or "/", "", "")),
+            original_text=payload.text, translation=payload.translation,
+            cache_key=payload.cache_id if payload.kind == "prose" else None,
+        )
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("记录不准确的译文失败：%s", type(error).__name__)
+        raise HTTPException(503, "暂时无法保存译文反馈，请稍后重试。") from error
+    return Response(status_code=204)
+
+
+@contextmanager
+def feedback_access(request: Request):
+    check_management_origin(request, "译文反馈")
+    if not getattr(request.app.state, "cache_ready", False):
+        raise HTTPException(503, "反馈数据库不可用，请检查本机服务日志后重启服务。")
+    try:
+        yield
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("访问译文反馈失败：%s", type(error).__name__)
+        raise HTTPException(503, "暂时无法访问译文反馈，请稍后重试。") from error
+
+
+@app.post("/feedback/query")
+def list_feedback(payload: CacheListRequest, request: Request):
+    with feedback_access(request):
+        return cache.list_feedback(payload.page)
+
+
+@app.post("/feedback/{feedback_id}/detail")
+def get_feedback(feedback_id: UUID4, request: Request):
+    with feedback_access(request):
+        record = cache.get_feedback(str(feedback_id))
+    if record is None:
+        raise HTTPException(404, "这条反馈已删除，请刷新列表。")
+    return record
+
+
+@app.post("/feedback/{feedback_id}/reviews", status_code=204, response_class=Response)
+def save_feedback_review(feedback_id: UUID4, payload: FeedbackReviewRequest, request: Request):
+    with feedback_access(request):
+        try:
+            saved = cache.save_feedback_review(str(feedback_id), **payload.model_dump(mode="json"))
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+    if not saved:
+        raise HTTPException(404, "这条反馈已删除，请刷新列表。")
+    return Response(status_code=204)
+
+
+@app.delete("/feedback/{feedback_id}", status_code=204, response_class=Response)
+def delete_feedback(feedback_id: UUID4, request: Request):
+    with feedback_access(request):
+        removed = cache.delete_feedback(str(feedback_id))
+    if not removed:
+        raise HTTPException(404, "这条反馈已删除，请刷新列表。")
     return Response(status_code=204)
 
 
@@ -390,8 +493,9 @@ def translate_request(payload: TranslationRequest, request: Request, background_
     learning_snapshot = None
     observations = ()
     document = None
-    if (preference_snapshot is not None and payload.document is not None
-            and origin == CACHE_WRITE_EXTENSION_ORIGIN and EXTENSION_ORIGIN.fullmatch(origin)):
+    trusted_document = (preference_snapshot is not None and payload.document is not None
+                        and origin == CACHE_WRITE_EXTENSION_ORIGIN and EXTENSION_ORIGIN.fullmatch(origin))
+    if trusted_document:
         document = resolve_document(payload.document.url)
         if document is not None:
             sources = recall_sources(text, context, preference_snapshot.terms, cell_enabled=document.cell_enabled)
@@ -409,6 +513,13 @@ def translate_request(payload: TranslationRequest, request: Request, background_
     def learn_after_response():
         if observations and learning_snapshot is not None and learning_snapshot.revision is not None:
             background_tasks.add_task(_record_observations, cache, document, observations, learning_snapshot.revision)
+
+    def result(translation, source, cache_id=None):
+        response = {"translation": translation, "source": source}
+        if (trusted_document and payload.document.kind in ("prose", "selection")
+                and getattr(request.app.state, "cache_ready", False)):
+            response["feedback"] = {"id": str(uuid4()), "cache_id": cache_id}
+        return response
 
     selection = payload.document is not None and payload.document.kind == "selection"
     page_scope = None
@@ -465,7 +576,7 @@ def translate_request(payload: TranslationRequest, request: Request, background_
         except (LearningChanged, LearningUnavailable) as error:
             raise _learning_error(error) from error
         learn_after_response()
-        return {"translation": cached_translation, "source": "cache"}
+        return result(cached_translation, "cache", cache_key)
 
     started = perf_counter()
     model_timeout = OLLAMA_TIMEOUT_SECONDS if payload.api_type == "ollama" else CLOUD_TIMEOUT_SECONDS
@@ -503,9 +614,9 @@ def translate_request(payload: TranslationRequest, request: Request, background_
         )
         raise HTTPException(local_status, detail) from error
 
+    saved = False
     if preference_snapshot is not None:
         try:
-            saved = False
             if cache_key is not None and expected_generation is not None:
                 try:
                     saved = cache.put_translation(
@@ -535,7 +646,7 @@ def translate_request(payload: TranslationRequest, request: Request, background_
                 logger.warning("缓存清理失败，保留模型译文：%s", type(error).__name__)
 
     learn_after_response()
-    return {"translation": translation, "source": "model"}
+    return result(translation, "model", cache_key if saved else None)
 
 
 if __name__ == "__main__":

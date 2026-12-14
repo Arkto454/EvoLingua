@@ -17,6 +17,7 @@
         <a href="#cache">▤ 缓存管理</a>
         <a href="#preferences">用户术语</a>
         <a href="#learning">自动记忆</a>
+        <a href="#feedback">译文反馈</a>
       </nav>
       <div class="sidebar-bottom"><span class="dot"></span> 本地优先 · 自带 API Key<br><small>MINIMUM VIABLE READER / 0.1.3</small></div>
     </aside>
@@ -178,6 +179,51 @@
           <ul id="learningEntries" class="preference-entries"></ul>
         </section>
       </section>
+      <section id="feedback" data-page="feedback" aria-labelledby="feedbackTitle" hidden>
+        <section class="panel">
+          <div class="section-heading">
+            <h2 id="feedbackTitle">译文反馈</h2>
+            <button id="refreshFeedback" type="button" class="secondary">刷新</button>
+          </div>
+          <p id="feedbackStatus" class="muted" role="status"></p>
+          <ul id="feedbackEntries" class="cache-entries"></ul>
+          <div id="feedbackPaging" class="actions" hidden>
+            <button id="previousFeedbackPage" type="button" class="secondary">上一页</button>
+            <span id="feedbackPage" class="muted"></span>
+            <button id="nextFeedbackPage" type="button" class="secondary">下一页</button>
+          </div>
+        </section>
+      </section>
+      <template id="feedbackReviewTemplate">
+        <form class="feedback-review-form">
+          <h3>新建复核</h3>
+          <p class="muted">填写同一改进方案在原错例和同类新样本上的实际译文，再人工判断是否通过。</p>
+          <div class="form-grid">
+            <label>错误类型<select name="issue" required><option value="">请选择</option><option>漏译</option><option>词义</option><option>术语</option><option>指代</option><option>格式</option><option>其他</option></select></label>
+            <label>改进方案<input name="strategy" required maxlength="200"></label>
+            <label class="wide">原错例的候选译文<textarea name="candidate" required rows="3" maxlength="64000"></textarea></label>
+            <label>原错例结论<select name="fixed" required><option value="">请选择</option><option value="true">已修复</option><option value="false">仍有错误</option></select></label>
+          </div>
+          <div data-samples></div>
+          <div class="actions">
+            <button type="button" class="secondary" data-add-sample>添加同类样本</button>
+            <button type="submit" class="primary">保存复核</button>
+          </div>
+        </form>
+      </template>
+      <template id="feedbackSampleTemplate">
+        <fieldset>
+          <legend>同类新样本</legend>
+          <div class="form-grid">
+            <label class="wide">新样本原文<textarea name="text" required rows="2" maxlength="5000"></textarea></label>
+            <label>原策略译文<textarea name="before" required rows="2" maxlength="64000"></textarea></label>
+            <label>改进后译文<textarea name="after" required rows="2" maxlength="64000"></textarea></label>
+            <label>原策略结论<select name="before_ok" required><option value="">请选择</option><option value="true">通过</option><option value="false">有错误</option></select></label>
+            <label>改进后结论<select name="after_ok" required><option value="">请选择</option><option value="true">通过</option><option value="false">有错误</option></select></label>
+          </div>
+          <div class="actions"><button type="button" class="secondary" data-remove-sample>移除此样本</button></div>
+        </fieldset>
+      </template>
       <footer>EvoLingua · 小而可用的阅读助手 <span>原文 / 译文 / 你的理解</span></footer>
     </main>
   </div>

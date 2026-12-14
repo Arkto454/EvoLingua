@@ -67,7 +67,15 @@
   retry.className = 'result-action';
   retry.textContent = '重试';
   retry.hidden = true;
-  card.append(heading, originalTitle, original, translationTitle, translation, retry);
+  const mark = document.createElement('button');
+  mark.type = 'button';
+  mark.className = 'result-action close';
+  mark.textContent = '标记不准确';
+  mark.hidden = true;
+  const feedbackStatus = document.createElement('p');
+  feedbackStatus.setAttribute('role', 'status');
+  feedbackStatus.hidden = true;
+  card.append(heading, originalTitle, original, translationTitle, translation, mark, retry, feedbackStatus);
   shadow.append(style, button, card);
   document.body.append(host);
 
@@ -172,6 +180,10 @@
     original.textContent = selection.text;
     translation.textContent = '翻译中…';
     retry.hidden = true;
+    retry.textContent = '重试';
+    mark.hidden = true;
+    mark.disabled = false;
+    feedbackStatus.hidden = true;
     button.hidden = true;
     card.hidden = false;
     position(selection.rect, document.documentElement.clientWidth, document.documentElement.clientHeight);
@@ -190,6 +202,9 @@
         throw new Error(reply?.error || '未收到译文，请重试。');
       }
       translation.textContent = reply.translation;
+      request.feedback = reply.feedback;
+      request.translation = reply.translation;
+      mark.hidden = !request.feedback;
     } catch (error) {
       if (request !== activeRequest) return;
       translation.textContent = error.message || '划词翻译失败，请重试。';
@@ -217,6 +232,29 @@
   retry.addEventListener('click', () => {
     const request = activeRequest;
     if (request) translateSelection(request.selection, request.context);
+  });
+  mark.addEventListener('click', async event => {
+    const request = activeRequest;
+    if (!event.isTrusted || !request?.feedback) return;
+    mark.disabled = true;
+    feedbackStatus.hidden = true;
+    try {
+      const reply = await chrome.runtime.sendMessage({
+        type: 'TRANSLATION_MARK_INACCURATE', kind: 'selection', feedback: request.feedback,
+        text: request.selection.text, translation: request.translation
+      });
+      if (request !== activeRequest) return;
+      if (!reply?.ok) throw new Error(reply?.error || '反馈保存失败，请重试。');
+      mark.hidden = true;
+      retry.textContent = '重新翻译';
+      retry.hidden = false;
+      feedbackStatus.textContent = '已标记不准确';
+    } catch (error) {
+      if (request !== activeRequest) return;
+      mark.disabled = false;
+      feedbackStatus.textContent = error.message || '反馈保存失败，请重试。';
+    }
+    feedbackStatus.hidden = false;
   });
   close.addEventListener('click', dismiss);
   function closeOnEscape(event) {

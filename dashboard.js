@@ -477,12 +477,162 @@ learningSwitch.onchange = event => runLearningAction({
   type: 'LEARNING_SET_ENABLED', enabled: event.currentTarget.checked
 });
 
+const feedbackList = { page: 1, version: 0 };
+const feedbackKinds = { prose: '整页正文', selection: '划词', cache: '缓存管理' };
+
+function feedbackNode(tag, text, style) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (style) node.className = style;
+  return node;
+}
+
+function feedbackText(title, text) {
+  return [feedbackNode('h3', title), feedbackNode('p', text, 'cache-entry-original')];
+}
+
+function renderReview(review) {
+  const section = document.createElement('details');
+  const { recovered, baseline_errors, new_errors, baseline_correct } = review.metrics;
+  const outcome = review.fixed ? '原错例已修复' : '原错例仍有错误';
+  const rate = (count, total) => total ? `${count}/${total}（${(count * 100 / total).toFixed(1)}%）` : '—';
+  section.append(
+    feedbackNode('summary', `${review.issue} · ${review.strategy} · ${outcome}`),
+    feedbackNode('p', `同类样本 ${review.samples.length} 条 · 错误恢复 ${rate(recovered, baseline_errors)} · 新增错误 ${rate(new_errors, baseline_correct)}`),
+    ...feedbackText('原错例的候选译文', review.candidate)
+  );
+  for (const sample of review.samples) {
+    const verdict = ok => ok ? '通过' : '有错误';
+    section.append(...feedbackText('同类新样本', sample.text),
+      ...feedbackText(`原策略 · ${verdict(sample.before_ok)}`, sample.before),
+      ...feedbackText(`改进后 · ${verdict(sample.after_ok)}`, sample.after));
+  }
+  return section;
+}
+
+function feedbackReviewForm(id, reload) {
+  const form = $('#feedbackReviewTemplate').content.firstElementChild.cloneNode(true);
+  const samples = form.querySelector('[data-samples]');
+  let lastAttempt;
+  function addSample() {
+    const sample = $('#feedbackSampleTemplate').content.firstElementChild.cloneNode(true);
+    const remove = sample.querySelector('[data-remove-sample]');
+    remove.hidden = !samples.childElementCount;
+    remove.onclick = () => sample.remove();
+    samples.append(sample);
+  }
+  form.querySelector('[data-add-sample]').onclick = addSample;
+  addSample();
+  form.onsubmit = event => {
+    event.preventDefault();
+    const field = name => form.elements.namedItem(name).value.trim();
+    const review = {
+      issue: field('issue'), strategy: field('strategy'), candidate: field('candidate'), fixed: field('fixed') === 'true',
+      samples: [...samples.children].map(sample => {
+        const value = name => sample.querySelector(`[name="${name}"]`).value.trim();
+        return { text: value('text'), before: value('before'), after: value('after'),
+          before_ok: value('before_ok') === 'true', after_ok: value('after_ok') === 'true' };
+      })
+    };
+    const snapshot = JSON.stringify(review);
+    if (snapshot !== lastAttempt?.snapshot) lastAttempt = { snapshot, id: crypto.randomUUID() };
+    return action(form.querySelector('[type="submit"]'), async () => {
+      await send({ type: 'FEEDBACK_REVIEW', id, review: { ...review, request_id: lastAttempt.id } });
+      toast('复核已保存。');
+      await reload();
+    });
+  };
+  return form;
+}
+
+function feedbackListItem(entry) {
+  const item = document.createElement('li');
+  const details = document.createElement('details');
+  const summary = feedbackNode('summary', '');
+  const body = feedbackNode('div', '', 'cache-entry-detail');
+  summary.append(feedbackNode('span', entry.preview + (entry.truncated ? '…' : '')),
+    feedbackNode('small', `${feedbackKinds[entry.kind]} · ${cacheDate.format(entry.created_at * 1000)}`, 'cache-entry-dates'));
+  details.append(summary, body);
+  item.append(details);
+  let loading = false;
+  let loaded = false;
+  async function readDetail() {
+    loading = true;
+    try {
+      const { data } = await send({ type: 'FEEDBACK_DETAIL', id: entry.id });
+      if (!details.isConnected) return;
+      const actions = feedbackNode('div', '', 'actions');
+      if (data.page_url && /^https?:\/\//.test(data.page_url)) {
+        const link = feedbackNode('a', data.page_url);
+        link.href = data.page_url;
+        link.target = '_blank';
+        link.rel = 'noreferrer';
+        actions.append(link);
+      } else {
+        actions.append(feedbackNode('span', '未保存来源页。', 'muted'));
+      }
+      const remove = feedbackNode('button', '删除这条反馈', 'secondary');
+      remove.type = 'button';
+      remove.onclick = () => {
+        if (!window.confirm('删除这条反馈及其复核记录？')) return;
+        return action(remove, async () => {
+          await send({ type: 'FEEDBACK_DELETE', id: entry.id });
+          await loadFeedback(feedbackList.page);
+          toast('反馈及其复核已删除。');
+        });
+      };
+      actions.append(remove);
+      const reviews = feedbackNode('div', '', 'feedback-reviews');
+      if (data.reviews.length) reviews.append(feedbackNode('h3', '复核历史'), ...data.reviews.map(renderReview));
+      body.replaceChildren(...feedbackText('原文', data.original_text ?? '原文尚未保存。'),
+        ...feedbackText('标记时的译文', data.translation), actions, reviews,
+        data.original_text ? feedbackReviewForm(entry.id, readDetail) :
+          feedbackNode('p', '这条旧反馈没有原文，无法作为复核样本。', 'muted'));
+      loaded = true;
+    } finally {
+      loading = false;
+    }
+  }
+  details.ontoggle = async () => {
+    if (!details.open || loading || loaded) return;
+    body.textContent = '正在读取反馈…';
+    try { await readDetail(); } catch (error) { body.textContent = error.message; }
+  };
+  return item;
+}
+
+async function loadFeedback(page = feedbackList.page) {
+  const version = ++feedbackList.version;
+  const previous = $('#previousFeedbackPage');
+  const next = $('#nextFeedbackPage');
+  previous.disabled = next.disabled = true;
+  $('#feedbackStatus').textContent = '正在读取反馈…';
+  try {
+    const { data } = await send({ type: 'FEEDBACK_LIST', page });
+    if (version !== feedbackList.version) return;
+    feedbackList.page = data.page;
+    $('#feedbackEntries').replaceChildren(...data.items.map(feedbackListItem));
+    $('#feedbackStatus').textContent = data.total ? `共 ${data.total} 条反馈。` : '暂无译文反馈。';
+    $('#feedbackPaging').hidden = data.pages === 1;
+    $('#feedbackPage').textContent = `第 ${data.page} 页，共 ${data.pages} 页`;
+    previous.disabled = data.page === 1;
+    next.disabled = data.page === data.pages;
+  } catch (error) {
+    if (version === feedbackList.version) $('#feedbackStatus').textContent = error.message;
+  }
+}
+
+$('#refreshFeedback').onclick = () => loadFeedback();
+$('#previousFeedbackPage').onclick = () => loadFeedback(feedbackList.page - 1);
+$('#nextFeedbackPage').onclick = () => loadFeedback(feedbackList.page + 1);
+
 const routes = {
   '#overview': { page: 'home', title: '首页' },
   '#connection': { page: 'connection', title: '模型连接' },
   '#cache': { page: 'cache', title: '缓存管理' },
   '#preferences': { page: 'preferences', title: '用户术语' },
   '#learning': { page: 'learning', title: '自动记忆' },
+  '#feedback': { page: 'feedback', title: '译文反馈' },
   // 保留旧的试译链接，将它定位到首页中的工作台。
   '#lab': { page: 'home', title: '首页' }
 };
@@ -504,6 +654,7 @@ function nav() {
   if (route.page === 'cache') loadCache();
   if (route.page === 'preferences') loadPreferences();
   if (route.page === 'learning') runLearningAction();
+  if (route.page === 'feedback') loadFeedback();
   if (route.page === 'connection') refreshBackendStatus();
 }
 $('#refreshCache').onclick = loadCache;

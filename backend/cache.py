@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 import time
+from uuid import uuid4
 
 from .learning import (
     MAX_SENSE_HINTS, DocumentSource, LearningSnapshot, Observation, SENSE_LABELS, expansion_is_visible,
@@ -144,6 +145,36 @@ class SQLiteCache:
                         PRIMARY KEY (memory_id, sense, block_hash)
                     )
                 """)
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS translation_feedback (
+                        id INTEGER PRIMARY KEY,
+                        request_id TEXT UNIQUE,
+                        kind TEXT NOT NULL CHECK(kind IN ('prose', 'selection', 'cache')),
+                        page_url TEXT,
+                        original_text TEXT,
+                        translation TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )
+                """)
+                for (feedback_id,) in connection.execute(
+                    "SELECT id FROM translation_feedback WHERE request_id IS NULL",
+                ).fetchall():
+                    connection.execute("UPDATE translation_feedback SET request_id = ? WHERE id = ?",
+                                       (str(uuid4()), feedback_id))
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS feedback_reviews (
+                        id INTEGER PRIMARY KEY,
+                        request_id TEXT NOT NULL UNIQUE,
+                        feedback_id TEXT NOT NULL,
+                        issue TEXT NOT NULL,
+                        strategy TEXT NOT NULL,
+                        candidate TEXT NOT NULL,
+                        fixed INTEGER NOT NULL CHECK(fixed IN (0, 1)),
+                        samples TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )
+                """)
+                connection.execute("CREATE INDEX IF NOT EXISTS feedback_review_case ON feedback_reviews(feedback_id, id)")
 
     @staticmethod
     def _initialize_document_memory(connection: sqlite3.Connection) -> None:
@@ -540,22 +571,117 @@ class SQLiteCache:
             "generation": row[1],
         }
 
+    @staticmethod
+    def _remove_reviewed_translation(connection, cache_key, expected_translation):
+        row = connection.execute(
+            """SELECT original_text FROM translation_cache
+               WHERE cache_key = ? AND translation = ? AND expires_at > ?""",
+            (cache_key, expected_translation, int(time.time())),
+        ).fetchone()
+        if row is None:
+            return None
+        connection.execute("DELETE FROM translation_cache WHERE cache_key = ?", (cache_key,))
+        # Prevent requests that started before removal from refilling the cache.
+        updated = connection.execute(
+            "UPDATE cache_settings SET generation = generation + 1 WHERE id = 1",
+        ).rowcount
+        if updated != 1:
+            raise sqlite3.DatabaseError("缓存设置缺失，请先初始化缓存数据库。")
+        return row
+
+    @staticmethod
+    def _insert_feedback(connection, *, kind, translation, original_text, page_url=None, request_id=None):
+        return connection.execute(
+            """INSERT INTO translation_feedback (request_id, kind, page_url, original_text, translation, created_at)
+               VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING""",
+            (request_id or str(uuid4()), kind, page_url, original_text, translation, int(time.time())),
+        ).rowcount == 1
+
+    def record_feedback(self, *, request_id, kind, page_url, original_text, translation, cache_key=None):
+        with closing(sqlite3.connect(self.db_path, timeout=5)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            inserted = self._insert_feedback(connection, request_id=request_id, kind=kind, page_url=page_url,
+                                             original_text=original_text, translation=translation)
+            if inserted and cache_key is not None:
+                self._remove_reviewed_translation(connection, cache_key, translation)
+
+    def list_feedback(self, page: int) -> dict:
+        size = 20
+        with closing(sqlite3.connect(self.db_path, timeout=5)) as connection, connection:
+            connection.execute("BEGIN")
+            total, = connection.execute("SELECT COUNT(*) FROM translation_feedback").fetchone()
+            pages = max(1, (total + size - 1) // size)
+            page = min(page, pages)
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute("""
+                SELECT request_id AS id, kind, created_at,
+                       substr(COALESCE(original_text, translation), 1, 100) AS preview,
+                       length(COALESCE(original_text, translation)) > 100 AS truncated
+                FROM translation_feedback ORDER BY created_at DESC, translation_feedback.id DESC LIMIT ? OFFSET ?
+            """, (size, (page - 1) * size)).fetchall()
+        return {"items": [dict(row) for row in rows], "page": page, "pages": pages, "total": total}
+
+    def get_feedback(self, feedback_id: str) -> dict | None:
+        with closing(sqlite3.connect(self.db_path, timeout=5)) as connection, connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("BEGIN")
+            row = connection.execute("""
+                SELECT request_id AS id, kind, page_url, original_text, translation, created_at
+                FROM translation_feedback WHERE request_id = ?
+            """, (feedback_id,)).fetchone()
+            if row is None:
+                return None
+            records = connection.execute("""
+                SELECT issue, strategy, candidate, fixed, samples, created_at
+                FROM feedback_reviews WHERE feedback_id = ? ORDER BY id DESC
+            """, (feedback_id,)).fetchall()
+        reviews = []
+        for record in records:
+            review = dict(record)
+            samples = json.loads(review["samples"])
+            review["samples"] = samples
+            review["metrics"] = {
+                "recovered": sum(not item["before_ok"] and item["after_ok"] for item in samples),
+                "baseline_errors": sum(not item["before_ok"] for item in samples),
+                "new_errors": sum(item["before_ok"] and not item["after_ok"] for item in samples),
+                "baseline_correct": sum(item["before_ok"] for item in samples),
+            }
+            reviews.append(review)
+        return dict(row) | {"reviews": reviews}
+
+    def save_feedback_review(self, feedback_id: str, *, request_id, issue, strategy, candidate, fixed, samples) -> bool:
+        with closing(sqlite3.connect(self.db_path, timeout=5)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT original_text FROM translation_feedback WHERE request_id = ?",
+                                     (feedback_id,)).fetchone()
+            if row is None:
+                return False
+            if row[0] is None:
+                raise ValueError("这条旧反馈没有保存原文，无法作为复核样本。")
+            originals = {" ".join(item["text"].split()).casefold() for item in samples}
+            if " ".join(row[0].split()).casefold() in originals or len(originals) != len(samples):
+                raise ValueError("同类新样本不能与原错例或本轮其他样本重复。")
+            connection.execute("""
+                INSERT INTO feedback_reviews (request_id, feedback_id, issue, strategy, candidate, fixed, samples, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
+            """, (request_id, feedback_id, issue, strategy, candidate, int(fixed),
+                  json.dumps(samples, ensure_ascii=False), int(time.time())))
+        return True
+
+    def delete_feedback(self, feedback_id: str) -> bool:
+        with closing(sqlite3.connect(self.db_path, timeout=5)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            deleted = connection.execute("DELETE FROM translation_feedback WHERE request_id = ?", (feedback_id,))
+            connection.execute("DELETE FROM feedback_reviews WHERE feedback_id = ?", (feedback_id,))
+            return deleted.rowcount > 0
+
     def invalidate_translation(self, cache_key: str, expected_translation: str) -> bool:
         with closing(sqlite3.connect(self.db_path, timeout=5)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            deleted = connection.execute(
-                """DELETE FROM translation_cache
-                   WHERE cache_key = ? AND translation = ? AND expires_at > ?""",
-                (cache_key, expected_translation, int(time.time())),
-            ).rowcount
-            if not deleted:
+            row = self._remove_reviewed_translation(connection, cache_key, expected_translation)
+            if row is None:
                 return False
-            # Prevent requests that started before removal from refilling the cache.
-            updated = connection.execute(
-                "UPDATE cache_settings SET generation = generation + 1 WHERE id = 1",
-            ).rowcount
-            if updated != 1:
-                raise sqlite3.DatabaseError("缓存设置缺失，请先初始化缓存数据库。")
+            self._insert_feedback(connection, kind="cache", original_text=row[0], translation=expected_translation)
             return True
 
     def clear(self) -> dict:

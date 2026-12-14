@@ -338,11 +338,48 @@
   function forget(element, record) {
     reveal(record); record.box.remove(); entries.delete(element);
   }
-  function render(element, text, translation) {
+  function addFeedback(element, record, translation, feedback, pageUrl) {
+    const controls = record.box.attachShadow({ mode: 'open' });
+    controls.innerHTML = `<style>
+      button{margin-inline-start:.75em;padding:1px 5px;font:12px/1.5 system-ui;color:inherit;background:transparent;border:1px solid currentColor;border-radius:4px;cursor:pointer}
+      button:focus-visible{outline:2px solid #43a581;outline-offset:2px}
+      button:disabled{opacity:.55;cursor:default}span{margin-inline-start:.5em;font:12px/1.5 system-ui}
+    </style><slot></slot><button type="button">标记不准确</button><span role="status" hidden></span>`;
+    const button = controls.querySelector('button');
+    const status = controls.querySelector('[role="status"]');
+    let marked = false;
+    button.addEventListener('click', async event => {
+      if (!event.isTrusted || stopped || location.href !== pageUrl ||
+          entries.get(element) !== record || sourceText(element) !== record.text) return;
+      if (marked) {
+        forget(element, record);
+        schedule();
+        return;
+      }
+      button.disabled = true;
+      status.hidden = true;
+      try {
+        const reply = await chrome.runtime.sendMessage({
+          type: 'TRANSLATION_MARK_INACCURATE', kind: 'prose', feedback, text: record.text, translation
+        });
+        if (!reply?.ok) throw new Error(reply?.error || '反馈保存失败，请重试。');
+        marked = true;
+        button.textContent = '重译本段';
+        status.textContent = '已标记不准确';
+      } catch (error) {
+        status.textContent = error.message || '反馈保存失败，请重试。';
+      } finally {
+        status.hidden = false;
+        button.disabled = false;
+      }
+    });
+  }
+  function render(element, text, { translation, feedback }, pageUrl) {
     const record = { text, hidden: [], wrappers: [], box: document.createElement('span') };
     record.box.dataset.evolingua = 'translation';
     record.box.className = 'evolingua-translation';
     record.box.textContent = translation;
+    if (feedback) addFeedback(element, record, translation, feedback, pageUrl);
     element.append(record.box); entries.set(element, record);
     if (only) hideSource(element, record);
   }
@@ -426,7 +463,7 @@
           schedule();
           continue;
         }
-        render(element, text, result.translation);
+        render(element, text, result, pageUrl);
         consecutiveErrors = 0; progress();
       } catch (error) {
         if (stopped) break;

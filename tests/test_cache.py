@@ -11,6 +11,7 @@ import tempfile
 from threading import Event
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -781,12 +782,124 @@ class CacheRouteTests(TemporaryCacheCase):
 
         self.assertEqual(self.client.post(endpoint, json=marked, headers=self.headers).status_code, 204)
         self.assertIsNone(self.cache.get_entry(target_id))
+        with closing(sqlite3.connect(self.cache.db_path)) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT kind, original_text, translation FROM translation_feedback",
+            ).fetchall(), [("cache", KEY_INPUT["text"], marked["translation"])])
         self.assertEqual(self.cache.list_preferences(), [term])
         self.assertEqual(self.cache.get_settings()["enabled"], settings["enabled"])
         self.assert_source(self.post(other), "cache")
         self.assert_source(self.post(), "model")
         self.assert_source(self.post(), "cache")
         self.assertEqual(self.complete.call_count, 3)
+
+    def test_reading_feedback_records_cached_prose_and_uncached_selection(self):
+        origin = "chrome-extension://" + "a" * 32
+        headers = {"Origin": origin}
+        url = self.payload["page_scope"] + "?private=secret#position"
+        endpoint = "/feedback/inaccurate"
+        with patch.object(service, "CACHE_WRITE_EXTENSION_ORIGIN", origin):
+            def read(kind):
+                response = self.client.post("/translate", headers=headers, json=self.payload | {
+                    "document": {"kind": kind, "url": url},
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            key = make_cache_key(**KEY_INPUT)
+            self.assertEqual(read("prose")["feedback"]["cache_id"], key)
+            cached = read("prose")
+            self.assertEqual(cached["source"], "cache")
+            marked = cached["feedback"] | {"kind": "prose", "page_url": url,
+                                          "text": self.payload["text"], "translation": cached["translation"]}
+            self.assertEqual(self.client.post(endpoint, json=marked).status_code, 403)
+            self.assertEqual(self.client.post(endpoint, json=marked, headers=headers).status_code, 204)
+            self.assertIsNone(self.cache.get_entry(key))
+            self.assertEqual(read("prose")["source"], "model")
+            self.assertEqual(self.client.post(endpoint, json=marked, headers=headers).status_code, 204)
+            self.assertIsNotNone(self.cache.get_entry(key))
+
+            stale = marked | read("prose")["feedback"] | {"translation": "旧译文"}
+            self.assertEqual(self.client.post(endpoint, json=stale, headers=headers).status_code, 204)
+            self.assertEqual(read("prose")["source"], "cache")
+
+            self.cache.set_enabled(False)
+            selection = read("selection")
+            self.assertIsNone(selection["feedback"]["cache_id"])
+            marked_selection = marked | selection["feedback"] | {"kind": "selection"}
+            self.assertEqual(self.client.post(endpoint, json=marked_selection, headers=headers).status_code, 204)
+            self.cache.clear()
+
+        with closing(sqlite3.connect(self.cache.db_path)) as connection:
+            rows = connection.execute(
+                "SELECT kind, page_url, original_text, translation FROM translation_feedback ORDER BY id",
+            ).fetchall()
+        self.assertEqual(rows, [
+            (kind, self.payload["page_scope"], self.payload["text"], translation)
+            for kind, translation in [("prose", marked["translation"]), ("prose", "旧译文"),
+                                      ("selection", selection["translation"])]
+        ])
+
+    def test_feedback_management_reviews_compare_heldout_samples_and_delete_together(self):
+        endpoint = "/feedback"
+        reviewed_id = str(uuid4())
+        report = {"kind": "prose", "page_url": "https://docs.example.invalid/guide?token=private#cell",
+                  "text": "Translate the whole phrase.", "translation": "留下一半。"}
+        for row in range(21):
+            request_id = reviewed_id if row == 0 else str(uuid4())
+            response = self.client.post(endpoint + "/inaccurate", headers=self.headers,
+                                        json=report | {"id": request_id})
+            self.assertEqual(response.status_code, 204, response.text)
+
+        self.assertEqual(self.client.post(endpoint + "/query", json={"page": 1}).status_code, 403)
+        first = self.client.post(endpoint + "/query", headers=self.headers, json={"page": 1}).json()
+        last = self.client.post(endpoint + "/query", headers=self.headers, json={"page": 2}).json()
+        self.assertEqual((first["total"], first["pages"], len(first["items"])), (21, 2, 20))
+        self.assertEqual([row["id"] for row in last["items"]], [reviewed_id])
+        self.assertNotIn("translation", last["items"][0])
+        record_path = f"{endpoint}/{reviewed_id}"
+        detail_path = record_path + "/detail"
+        self.assertEqual(self.client.post(detail_path).status_code, 403)
+        detail = self.client.post(detail_path, headers=self.headers).json()
+        self.assertEqual(detail["page_url"], "https://docs.example.invalid/guide")
+        self.assertEqual(detail["original_text"], report["text"])
+        self.assertEqual(detail["translation"], report["translation"])
+
+        samples = [{"text": text, "before": "修改前", "after": "修改后", "before_ok": before, "after_ok": after}
+                   for text, before, after in [("A new recovery case.", False, True), ("A new regression case.", True, False),
+                                              ("A new stable case.", True, True)]]
+        review = {"request_id": str(uuid4()), "issue": "漏译", "strategy": "细化正文规则",
+                  "candidate": "翻译整个短语。", "fixed": True, "samples": samples}
+        path = record_path + "/reviews"
+        reused = samples[0] | {"text": " translate   the whole phrase. "}
+        self.assertEqual(self.client.post(path, headers=self.headers, json=review | {"samples": [reused]}).status_code, 400)
+        for _ in range(2):
+            response = self.client.post(path, headers=self.headers, json=review)
+            self.assertEqual(response.status_code, 204, response.text)
+        saved = self.client.post(detail_path, headers=self.headers).json()["reviews"]
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0]["fixed"])
+        self.assertEqual(saved[0]["samples"], samples)
+        self.assertEqual(saved[0]["metrics"], {
+            "recovered": 1, "baseline_errors": 1, "new_errors": 1, "baseline_correct": 2,
+        })
+        self.assertEqual(self.client.delete(record_path, headers=self.headers).status_code, 204)
+        self.assertEqual(self.client.post(detail_path, headers=self.headers).status_code, 404)
+        self.assertEqual(self.client.post(path, headers=self.headers, json=review).status_code, 404)
+        with closing(sqlite3.connect(self.cache.db_path)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM feedback_reviews").fetchone(), (0,))
+
+    def test_existing_dashboard_feedback_gets_a_stable_id_on_upgrade(self):
+        with closing(sqlite3.connect(self.cache.db_path)) as connection, connection:
+            connection.execute("""
+                INSERT INTO translation_feedback (kind, translation, created_at) VALUES ('cache', '旧译文', 100)
+            """)
+        self.cache.initialize()
+        entry, = self.cache.list_feedback(1)["items"]
+        self.assertIsNone(self.cache.get_feedback(entry["id"])["original_text"])
+        self.cache.initialize()
+        self.assertEqual(self.cache.list_feedback(1)["items"], [entry])
+        self.assertEqual(self.client.post(f"/feedback/{entry['id']}/detail", headers=self.headers).status_code, 200)
 
     def test_mark_inaccurate_prevents_an_older_in_flight_translation_from_refilling(self):
         started, release = Event(), Event()

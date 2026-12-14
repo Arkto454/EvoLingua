@@ -18,6 +18,10 @@ const preferenceMethods = new Map([
 const learningMethods = new Map([
   ['LEARNING_LIST', 'POST'], ['LEARNING_SET_ENABLED', 'PUT'], ['LEARNING_DELETE', 'DELETE']
 ]);
+const feedbackRequests = new Map([
+  ['FEEDBACK_LIST', 'POST'], ['FEEDBACK_DETAIL', 'POST'],
+  ['FEEDBACK_REVIEW', 'POST'], ['FEEDBACK_DELETE', 'DELETE']
+]);
 async function settings() {
   const data = await chrome.storage.local.get('settings');
   // Missing fields in older installations keep their original DeepSeek connection.
@@ -64,7 +68,7 @@ async function translate(config, text, context = '', meta = {}) {
       throw error;
     }
     if (typeof data?.translation !== 'string' || !data.translation.trim()) throw new Error('本机服务未返回译文。');
-    return { translation: data.translation };
+    return { translation: data.translation, ...(data.feedback && { feedback: data.feedback }) };
   } catch (error) {
     if (error.name === 'AbortError') throw new Error(`请求超过 ${timeoutMs / 1000} 秒，已取消。请稍后重试。`);
     if (error instanceof TypeError) throw new Error('无法连接本机翻译服务，请先启动 EvoLingua 后端。');
@@ -194,6 +198,21 @@ async function dispatch(message, sender) {
   // 先看请求是否来自自己的扩展页面
   const trusted = sender.url?.startsWith(chrome.runtime.getURL(''));//拿到根网址本身
   const selectionRequest = message.type === 'TRANSLATE_SELECTION';
+  const webDocument = sender.tab && sender.frameId === 0 &&
+    /^https?:\/\//.test(sender.url || '') && sender.url.length <= 4096;
+  if (message.type === 'TRANSLATION_MARK_INACCURATE') {
+    if (!webDocument) throw new Error('请从网页译文提交反馈。');
+    const data = await requestManagement('POST', '/feedback/inaccurate', {
+      id: message.feedback?.id,
+      cache_id: message.feedback?.cache_id,
+      kind: message.kind,
+      page_url: sender.url,
+      text: message.text,
+      translation: message.translation
+    }, '译文反馈');
+    if (data !== undefined) throw new Error('本机服务未确认反馈已保存。');
+    return {};
+  }
   if (!trusted && message.type !== 'TRANSLATE' && !selectionRequest) {
     throw new Error('该操作仅允许从扩展管理页面发起。');
   }
@@ -203,6 +222,16 @@ async function dispatch(message, sender) {
   if (cacheRequests.has(message.type)) return requestCache(message);
   if (preferenceMethods.has(message.type)) return requestPreferences(message);
   if (learningMethods.has(message.type)) return requestLearning(message);
+  if (feedbackRequests.has(message.type)) {
+    const list = message.type === 'FEEDBACK_LIST';
+    const review = message.type === 'FEEDBACK_REVIEW';
+    const detail = message.type === 'FEEDBACK_DETAIL';
+    const path = list ? '/feedback/query' : '/feedback/' + encodeURIComponent(message.id) +
+      (review ? '/reviews' : detail ? '/detail' : '');
+    const data = await requestManagement(feedbackRequests.get(message.type), path,
+      list ? { page: message.page } : review ? message.review : detail ? {} : undefined, '译文反馈');
+    return { data };
+  }
   if (message.type === 'STATE') return { settings: await settings() }; //拿到当前的设置
   if (message.type === 'SAVE') {
     const value = message.settings;
@@ -230,8 +259,6 @@ async function dispatch(message, sender) {
   if (typeof context !== 'string' || context.length > contextLimit) {
     throw new Error(`上下文必须是最多 ${contextLimit} 字符的文本。`);
   }
-  const webDocument = sender.tab && sender.frameId === 0 &&
-    /^https?:\/\//.test(sender.url || '') && sender.url.length <= 4096;
   const meta = {
     operation: message.type === 'TEST' ? 'test' : 'translate',
     pageScope: selectionRequest ? null : await getPageScope(sender)
@@ -246,7 +273,8 @@ async function dispatch(message, sender) {
 }
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const isManagementRequest = cacheRequests.has(message?.type) ||
-    preferenceMethods.has(message?.type) || learningMethods.has(message?.type);
+    preferenceMethods.has(message?.type) || learningMethods.has(message?.type) || feedbackRequests.has(message?.type) ||
+    message?.type === 'TRANSLATION_MARK_INACCURATE';
   const run = () => dispatch(message, sender);
   const work = (isManagementRequest ? managementQueue : queue).then(run, run);
   if (isManagementRequest) {

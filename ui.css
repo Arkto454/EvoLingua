@@ -30,6 +30,12 @@
 .cache-entry-dates{display:block;margin-top:5px}
 .cache-entry-detail{padding-bottom:14px}
 .cache-entry-detail h3{font-size:14px;margin:0 0 6px}
+.feedback-review-form{margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.feedback-review-form textarea{min-height:72px}
+.feedback-review-form fieldset{min-width:0;margin:16px 0 0;padding:14px;border:1px solid var(--line);border-radius:8px}
+.feedback-review-form legend{padding:0 6px;font-size:13px;color:#526b5b}
+.feedback-reviews details{padding:12px 0;border-bottom:1px solid var(--line)}
+#feedbackEntries .actions a{overflow-wrap:anywhere}
 .cache-entry-original,.cache-entry-translation{margin:0 0 12px;padding:14px;background:#f6f7f3;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .cache-entry-translation{margin-bottom:0}
 .preference-entries{list-style:none;margin:0;padding:0}
