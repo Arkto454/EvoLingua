@@ -24,8 +24,10 @@ node_modules/
 # Browser test artifacts; retain README preview images
 /artifacts/*
 !/artifacts/dashboard-desktop.png
+!/artifacts/dashboard-lab.png
 !/artifacts/dashboard-mobile.png
 !/artifacts/bilingual-reading.png
+!/artifacts/extension-popup.png
 !/artifacts/selection-reading.png
 !/artifacts/dashboard-learning.png
 !/artifacts/dashboard-cache.png
