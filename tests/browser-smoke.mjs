@@ -105,9 +105,11 @@ const navigate = async (hash, name) => {
 };
 const savedSettings = () => worker.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
 await visiblePage('home');
-assert.equal(await page.locator('#pageTitle').textContent(), '首页');
+assert.equal(await page.locator('#pageTitle').textContent(), '阅读概览');
 
-// 首页试译遇到隐藏配置中的无效字段时，切页并聚焦，不能发出模型请求。
+// 试译遇到隐藏配置中的无效字段时，切页并聚焦，不能发出模型请求。
+await navigate('#lab', 'lab');
+await page.locator('#source').fill('Check unsaved configuration.');
 await page.locator('#translate').click();
 await visiblePage('connection');
 assert.equal(await page.locator('#apiKey').evaluate(el => el === document.activeElement), true);
@@ -151,11 +153,15 @@ await page.waitForFunction(() => !document.querySelector('#test').disabled);
 const saved = await savedSettings();
 
 // 切页保留草稿，且不保存配置、不调用模型，摘要仍使用已保存值。
+if (!(await page.locator('#connectionAdvanced').evaluate(details => details.open))) {
+  await page.locator('#connectionAdvanced > summary').click();
+}
 await page.locator('#model').fill('draft-model');
 await page.locator('#apiKey').fill('draft-key-not-real');
 const navigationCalls = await worker.evaluate(() => globalThis.__mockCalls);
 await navigate('#overview', 'home');
 assert.equal(await page.locator('#summaryModel').textContent(), saved.model);
+await navigate('#lab', 'lab');
 await page.locator('#source').fill('A draft remains in this browser session.');
 await navigate('#cache', 'cache');
 await page.getByText('缓存已关闭', { exact: true }).waitFor();
@@ -200,7 +206,7 @@ assert.equal(await page.locator('#cacheEntryCount').textContent(), '有效缓存
 assert.equal(await page.locator('#cacheEntries > li').count(), 0);
 assert.deepEqual(await worker.evaluate(() => globalThis.__cacheMethods), ['GET', 'PUT', 'GET', 'PUT', 'DELETE']);
 await page.goBack();
-await visiblePage('home');
+await visiblePage('lab');
 assert.equal(await page.locator('#source').inputValue(), 'A draft remains in this browser session.');
 await page.goForward();
 await visiblePage('cache');
@@ -217,6 +223,7 @@ assert.equal((await savedSettings()).model, 'draft-model');
 assert.equal(await worker.evaluate(() => globalThis.__mockCalls), navigationCalls);
 await navigate('#overview', 'home');
 assert.equal(await page.locator('#summaryModel').textContent(), 'draft-model');
+await navigate('#lab', 'lab');
 await page.locator('#translate').click();
 await page.getByText('翻译完成', { exact: true }).waitFor();
 await page.waitForFunction(() => !document.querySelector('#translate').disabled);
@@ -233,12 +240,12 @@ await page.locator('#translate').click();
 await page.waitForFunction(() => document.querySelector('#resultSource').textContent === '翻译中…');
 await navigate('#cache', 'cache');
 await page.waitForFunction(() => document.querySelector('#resultSource').textContent === '翻译完成');
-await navigate('#overview', 'home');
+await navigate('#lab', 'lab');
 assert.equal(await page.locator('#result').inputValue(), '测试译文：Translation can finish while another view is open.');
 await worker.evaluate(() => { globalThis.__delay = 0; });
 
 // 首次打开深链接、旧工作台链接和未知片段均可进入有效视图。
-for (const [hash, name] of [['#connection', 'connection'], ['#cache', 'cache'], ['#lab', 'home'], ['#toString', 'home']]) {
+for (const [hash, name] of [['#connection', 'connection'], ['#cache', 'cache'], ['#lab', 'lab'], ['#toString', 'home']]) {
   await page.goto(dashboardUrl + hash);
   await visiblePage(name);
   await page.waitForFunction(() => !document.querySelector('#translate').disabled);
@@ -246,15 +253,15 @@ for (const [hash, name] of [['#connection', 'connection'], ['#cache', 'cache'], 
 assert.equal(await page.locator('#memory,#data,#correct').count(), 0);
 await fs.mkdir(artifacts, { recursive: true });
 await page.locator('#toast').evaluate(el => { el.hidden = true; });
-for (const [hash, name] of [['#overview', 'home'], ['#connection', 'connection'], ['#cache', 'cache']]) {
+for (const [hash, name] of [['#overview', 'home'], ['#lab', 'lab'], ['#connection', 'connection'], ['#cache', 'cache']]) {
   await navigate(hash, name);
-  assert.equal(await page.locator('.topbar').evaluate(el => el.getBoundingClientRect().top), 0);
+  assert.equal(await page.locator('.app-header').evaluate(el => el.getBoundingClientRect().top), 0);
   await page.screenshot({ path: path.join(artifacts, 'dashboard-' + name + '-desktop.png'), fullPage: true });
 }
 await navigate('#overview', 'home');
 await page.screenshot({ path: path.join(artifacts, 'dashboard-desktop.png'), fullPage: true });
 await page.setViewportSize({ width: 390, height: 844 });
-for (const [hash, name] of [['#overview', 'home'], ['#connection', 'connection'], ['#cache', 'cache']]) {
+for (const [hash, name] of [['#overview', 'home'], ['#lab', 'lab'], ['#connection', 'connection'], ['#cache', 'cache']]) {
   await navigate(hash, name);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, name + ' must fit a narrow viewport');
   await page.screenshot({ path: path.join(artifacts, 'dashboard-' + name + '-mobile.png'), fullPage: true });
@@ -263,15 +270,15 @@ await navigate('#overview', 'home');
 await page.screenshot({ path: path.join(artifacts, 'dashboard-mobile.png'), fullPage: true });
 await page.setViewportSize({ width: 1440, height: 1000 });
 assert.deepEqual(errors, []);
-console.log('PASS: Dashboard three views, deep links, history, draft/result retention, no save or API calls on navigation, hidden form validation, save/test/translate, saved summary, cache read/toggle/clear, paged previews and full-text display, and responsive layout.');
+console.log('PASS: Dashboard deep links, history, draft/result retention, no save or API calls on navigation, hidden form validation, save/test/translate, saved summary, cache read/toggle/clear, paged previews and full-text display, and responsive layout.');
 console.log('Dashboard checks passed');
 if (!process.argv.includes('--dashboard-only')) {
-const article=await context.newPage();article.on('pageerror',e=>errors.push(e.message));await article.goto(base);await article.bringToFront();const cdp=await context.browser().newBrowserCDPSession();const {targetInfos}=await cdp.send('Target.getTargets',{filter:[{}]});const target=targetInfos.find(t=>t.type==='tab'&&t.url.startsWith(base))||targetInfos.find(t=>t.type==='page'&&t.url.startsWith(base));await cdp.send('Extensions.triggerAction',{id:extensionId,targetId:target.targetId});await article.bringToFront();const inject=(url=base+'/')=>worker.evaluate(async url=>{const tabs=await chrome.tabs.query({});const tab=tabs.find(t=>t.url===url);await chrome.scripting.executeScript({target:{tabId:tab.id},files:['content.js']});},url);await inject();await article.waitForFunction(()=>document.querySelectorAll('.evolingua-translation').length===3);assert.equal(await article.locator('p a').count(),1);
+const article=await context.newPage();article.on('pageerror',e=>errors.push(e.message));await article.goto(base);await article.bringToFront();const cdp=await context.browser().newBrowserCDPSession();const {targetInfos}=await cdp.send('Target.getTargets',{filter:[{}]});const target=targetInfos.find(t=>t.type==='tab'&&t.url.startsWith(base))||targetInfos.find(t=>t.type==='page'&&t.url.startsWith(base));await cdp.send('Extensions.triggerAction',{id:extensionId,targetId:target.targetId});await article.bringToFront();const inject=(url=base+'/')=>worker.evaluate(async url=>{const tabs=await chrome.tabs.query({});const tab=tabs.find(t=>t.url===url);const target={tabId:tab.id};await chrome.scripting.executeScript({target,files:['content.js']});await chrome.scripting.executeScript({target,func:()=>globalThis.__evolingua.start()});},url);await inject();await article.waitForFunction(()=>document.querySelectorAll('.evolingua-translation').length===3);assert.equal(await article.locator('p a').count(),1);
 const controls=article.locator('#evolingua-toolbar');
 const ball=controls.getByRole('button',{name:'展开或收起翻译面板',exact:true});
 await ball.click();assert.equal(await controls.locator('aside').isHidden(),true);
 await ball.click();assert.equal(await controls.locator('aside').isVisible(),true);
-await controls.getByRole('button',{name:'关闭控制条',exact:true}).click();
+await controls.getByRole('button',{name:'收起翻译面板',exact:true}).click();
 assert.equal(await ball.isVisible(),true);assert.equal(await controls.locator('aside').isHidden(),true);
 await ball.click();
 const oldBall=await ball.boundingBox();
@@ -292,7 +299,7 @@ await article.mouse.move(resizedBall.x+24,resizedBall.y+24);await article.mouse.
 await article.mouse.move(oldBall.x+24,oldBall.y+24,{steps:8});await article.mouse.up();
 console.log('PASS: floating ball click, close, drag, keyboard controls and resize bounds.');
 
-assert.equal(await article.locator('pre').textContent(),'const original = true;');assert.equal(await article.locator('input').inputValue(),'Do not translate this input');await article.locator('#evolingua-toolbar').getByRole('button',{name:'仅译文',exact:true}).click();assert.ok(await article.locator('[data-evolingua-hidden]').count()>0);await article.locator('#evolingua-toolbar').getByRole('button',{name:'双语对照',exact:true}).click();assert.equal(await article.locator('[data-evolingua-hidden]').count(),0);await article.evaluate(()=>{const p=document.createElement('p');p.id='new-p';p.textContent='New dynamic content should also be translated.';document.querySelector('#dynamic').append(p);});await article.locator('#new-p').scrollIntoViewIfNeeded();await article.waitForFunction(()=>document.querySelectorAll('.evolingua-translation').length===4);await article.locator('#new-p').evaluate(el=>{el.firstChild.textContent='Updated dynamic content has a different meaning.';});await article.waitForFunction(()=>document.querySelector('#new-p .evolingua-translation')?.textContent.includes('Updated dynamic'));await article.screenshot({path:path.join(artifacts,'bilingual-reading.png'),fullPage:true});await article.locator('#evolingua-toolbar').getByRole('button',{name:'恢复原文',exact:true}).click();assert.equal(await article.locator('.evolingua-translation').count(),0);assert.equal(await article.locator('#evolingua-toolbar').count(),0);assert.equal(await article.locator('p a').count(),1);await article.evaluate(()=>scrollTo(0,0));await inject();await article.locator('#new-p').scrollIntoViewIfNeeded();await article.waitForFunction(()=>document.querySelectorAll('.evolingua-translation').length===4);
+assert.equal(await article.locator('pre').textContent(),'const original = true;');assert.equal(await article.locator('input').inputValue(),'Do not translate this input');await article.locator('#evolingua-toolbar').getByRole('button',{name:'仅译文',exact:true}).click();assert.ok(await article.locator('[data-evolingua-hidden]').count()>0);await article.locator('#evolingua-toolbar').getByRole('button',{name:'双语对照',exact:true}).click();assert.equal(await article.locator('[data-evolingua-hidden]').count(),0);await article.evaluate(()=>{const p=document.createElement('p');p.id='new-p';p.textContent='New dynamic content should also be translated.';document.querySelector('#dynamic').append(p);});await article.locator('#new-p').scrollIntoViewIfNeeded();await article.waitForFunction(()=>document.querySelectorAll('.evolingua-translation').length===4);await article.locator('#new-p').evaluate(el=>{el.firstChild.textContent='Updated dynamic content has a different meaning.';});await article.waitForFunction(()=>document.querySelector('#new-p .evolingua-translation')?.textContent.includes('Updated dynamic'));await article.screenshot({path:path.join(artifacts,'bilingual-reading.png'),fullPage:true});await article.locator('#evolingua-toolbar').getByRole('button',{name:'恢复原文',exact:true}).click();assert.equal(await article.locator('.evolingua-translation').count(),0);assert.equal(await article.getByRole('button',{name:'开始整页翻译',exact:true}).isVisible(),true);assert.equal(await article.locator('p a').count(),1);await article.evaluate(()=>scrollTo(0,0));await inject();await article.locator('#new-p').scrollIntoViewIfNeeded();await article.waitForFunction(()=>document.querySelectorAll('.evolingua-translation').length===4);
 // Regression: a profile form must not expose options or grow to thousands of pixels.
 await article.goto(base+'/visibility');
 await article.bringToFront();

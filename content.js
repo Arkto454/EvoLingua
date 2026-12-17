@@ -1,6 +1,22 @@
 // 这个文件主要负责：读取网页文字、发送翻译请求、把译文显示回网页。
-(() => {
-  if (globalThis.__evolingua) { globalThis.__evolingua.show(); return; }
+((createToolbar) => {
+  if (globalThis.__evolingua) return;
+  let toolbar;
+  let notified = false;
+  function setFloatingBall(enabled) {
+    if (enabled) toolbar ??= createToolbar();
+    else if (toolbar?.disposeIfIdle()) toolbar = undefined;
+  }
+  globalThis.__evolingua = { start() { (toolbar ??= createToolbar()).start(); } };
+  chrome.runtime.onMessage.addListener(message => {
+    if (message?.type !== 'FLOATING_BALL_CHANGED') return;
+    notified = true;
+    setFloatingBall(message.enabled);
+  });
+  chrome.runtime.sendMessage({ type: 'FLOATING_BALL_GET' }).then(reply => {
+    if (!notified && reply?.ok) setFloatingBall(reply.enabled);
+  }).catch(() => {});
+})(function createToolbar() {
 
   const CANDIDATES = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,figcaption,dt,dd,div';
   const BLOCKS = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,div,section,article,ul,ol,dl,table';
@@ -25,23 +41,25 @@
   host.dataset.evolingua = 'toolbar';
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `<style>
-    :host{all:initial}*{box-sizing:border-box}
-    aside{position:fixed;z-index:2147483647;right:22px;bottom:84px;width:290px;max-width:calc(100vw - 24px);background:#122029;color:#edf8f2;border:1px solid #334b43;border-radius:18px;padding:17px;box-shadow:0 16px 60px #0004;font:13px/1.6 system-ui}
-    header{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:16px}
-    small{color:#a6c6b5}button{font:inherit;cursor:pointer;border:1px solid #4d6b5e;border-radius:8px;background:#213d32;color:white;padding:6px 10px;margin:4px 3px 0 0}
-    button:hover{background:#325942}p{margin:10px 0}
-    #launcher{position:fixed;z-index:2147483647;right:22px;bottom:22px;width:48px;height:48px;margin:0;padding:0;border-radius:50%;border:1px solid #77aa91;background:#245b44;color:white;box-shadow:0 5px 20px #0003;font:700 19px system-ui;touch-action:none;cursor:grab;user-select:none}
-    #launcher:active{cursor:grabbing}#launcher:focus-visible{outline:3px solid #a7d2b9;outline-offset:3px}[hidden]{display:none!important}
-  </style><aside><header><span>EvoLingua <small>整页翻译</small></span><button id="close" aria-label="关闭控制条">×</button></header><p id="status" role="status">正在查找页面内容…</p><button id="pause">暂停</button><button id="retry" hidden>重试失败</button><button id="toggle">仅译文</button><button id="restore">恢复原文</button></aside><button id="launcher" aria-label="展开或收起翻译面板" aria-expanded="true" title="点击展开或收起，拖动调整位置">译</button>`;
+    :host{all:initial;color-scheme:light}*{box-sizing:border-box}
+    aside{position:fixed;z-index:2147483647;right:22px;bottom:84px;width:330px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 108px);overflow:auto;background:#f5f5f7;color:#1d1d1f;border:1px solid #dedee4;border-radius:20px;padding:19px 20px;box-shadow:0 12px 40px #1d1d1f18;font:13px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif}
+    header{display:flex;justify-content:space-between;gap:12px;align-items:center;font-weight:600;font-size:15px}
+    small{display:block;color:#68686e;font-size:11px;font-weight:400;margin-top:1px}button{font:inherit;cursor:pointer;border:0;border-radius:99px;background:#fff;color:#1d1d1f;padding:8px 14px;margin:5px 5px 0 0;min-height:36px}
+    button:hover{background:#e5e5ea}button:focus-visible{outline:3px solid #0071e3;outline-offset:3px}p{margin:13px 0 10px;color:#68686e;font-size:12px;overflow-wrap:anywhere}
+    #close{margin:0;padding:2px;min-height:30px;width:30px;border-radius:50%;background:transparent;color:#68686e;font-size:22px;font-weight:400;line-height:1}
+    #toggle{background:#0071e3;color:#fff}#toggle:hover{background:#0067ce}
+    #launcher{position:fixed;z-index:2147483647;right:22px;bottom:22px;width:48px;height:48px;margin:0;padding:0;border-radius:50%;border:0;background:#0071e3;color:#fff;box-shadow:0 5px 20px #1d1d1f26;font:500 19px system-ui;touch-action:none;cursor:grab;user-select:none}
+    #launcher:active{cursor:grabbing}[hidden]{display:none!important}
+    @media(pointer:coarse){button{min-height:44px}#close{min-height:44px;width:44px}}
+  </style><aside hidden aria-label="EvoLingua 阅读控制"><header><span>EvoLingua <small>双语阅读</small></span><button id="close" type="button" aria-label="收起翻译面板">×</button></header><p id="status" role="status">正在查找页面内容…</p><button id="pause" type="button">暂停</button><button id="retry" type="button" hidden>重试失败</button><button id="toggle" type="button">仅译文</button><button id="restore" type="button">恢复原文</button></aside><button id="launcher" type="button" aria-label="开始整页翻译" aria-expanded="false" title="点击开始整页翻译，拖动调整位置">译</button>`;
   document.documentElement.append(host);
   const $ = selector => shadow.querySelector(selector);
   const sheet = document.createElement('style');
   sheet.dataset.evolingua = 'style';
   // Layout properties are fixed so host-page flex/grid rules cannot stretch the translation.
-  sheet.textContent = '[data-evolingua="translation"]{display:block!important;position:static!important;float:none!important;clear:both!important;width:auto!important;min-width:0!important;max-width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;flex:0 0 auto!important;grid-area:auto!important;margin:8px 0 12px!important;padding:5px 0 5px 12px!important;border:0!important;border-left:2px solid #43a581!important;color:inherit!important;background:transparent!important;white-space:pre-wrap!important;overflow-wrap:anywhere!important;writing-mode:horizontal-tb!important;font:inherit!important;line-height:1.75!important;text-align:start!important}[data-evolingua-hidden="true"]{display:none!important}';
-  document.documentElement.append(sheet);
-
-  let paused = false, stopped = false, only = false, running = false;
+  sheet.textContent = '[data-evolingua="translation"]{display:block!important;position:static!important;float:none!important;clear:both!important;width:auto!important;min-width:0!important;max-width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;flex:0 0 auto!important;grid-area:auto!important;margin:8px 0 12px!important;padding:5px 0 5px 12px!important;border:0!important;border-left:2px solid #0071e3!important;color:inherit!important;background:transparent!important;white-space:pre-wrap!important;overflow-wrap:anywhere!important;writing-mode:horizontal-tb!important;font:inherit!important;line-height:1.75!important;text-align:start!important}[data-evolingua-hidden="true"]{display:none!important}';
+  let session;
+  let paused = false, only = false, running = false;
   let consecutiveErrors = 0, scanTimer;
   const entries = new Map();
   const failedProse = new Map();
@@ -281,14 +299,15 @@
       if (!input.value) add(uiTask(input, input, 'placeholder'));
     }
   }
-  async function translateUi(task) {
+  async function translateUi(task, activeSession) {
     if (uiEntries.has(task.target) || failedUi.has(task.target) || !validUi(task)) return;
     const original = task.read();
     const result = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text: original.trim() });
+    if (session !== activeSession) return;
     if (!result?.ok) {
       throw Object.assign(new Error(result?.error || '翻译请求失败'), { status: result?.status });
     }
-    if (stopped || !validUi(task) || task.read() !== original) return;
+    if (!validUi(task) || task.read() !== original) return;
     const record = { ...task, original, translation: original.match(/^\s*/)[0] + result.translation + original.match(/\s*$/)[0] };
     // For options without a value attribute, text is also the submitted value: preserve it.
     if (task.target instanceof HTMLOptionElement && !task.target.hasAttribute('value')) {
@@ -345,14 +364,14 @@
     const controls = record.box.attachShadow({ mode: 'open' });
     controls.innerHTML = `<style>
       button{margin-inline-start:.75em;padding:1px 5px;font:12px/1.5 system-ui;color:inherit;background:transparent;border:1px solid currentColor;border-radius:4px;cursor:pointer}
-      button:focus-visible{outline:2px solid #43a581;outline-offset:2px}
+      button:focus-visible{outline:2px solid #0071e3;outline-offset:2px}
       button:disabled{opacity:.55;cursor:default}span{margin-inline-start:.5em;font:12px/1.5 system-ui}
     </style><slot></slot><button type="button">标记不准确</button><span role="status" hidden></span>`;
     const button = controls.querySelector('button');
     const status = controls.querySelector('[role="status"]');
     let marked = false;
     button.addEventListener('click', async event => {
-      if (!event.isTrusted || stopped || prosePageUrl() !== record.pageUrl ||
+      if (!event.isTrusted || !session || prosePageUrl() !== record.pageUrl ||
           entries.get(element) !== record || sourceText(element) !== record.text) return;
       if (marked) {
         forget(element, record);
@@ -388,12 +407,12 @@
   }
 
   function schedule() {
-    if (stopped) return;
+    if (!session) return;
     clearTimeout(scanTimer); scanTimer = setTimeout(scan, 120);
   }
   const viewportObserver = new IntersectionObserver(schedule, { rootMargin: '0px', threshold: 0 });
   function scan() {
-    if (stopped) return;
+    if (!session) return;
     const pageUrl = prosePageUrl();
     for (const element of observed) if (!element.isConnected) {
       viewportObserver.unobserve(element); observed.delete(element);
@@ -431,15 +450,16 @@
   }
 
   async function run() {
-    if (running || paused || stopped || document.hidden) return;
+    if (running || paused || !session || document.hidden) return;
+    const activeSession = session;
     running = true; progress();
-    while ((pending.length || uiPending.length) && !paused && !stopped && !document.hidden) {
+    while (session === activeSession && (pending.length || uiPending.length) && !paused && !document.hidden) {
       if (!pending.length) {
         const task = uiPending.shift();
         const original = task.read(), pageUrl = location.href;
-        try { await translateUi(task); }
+        try { await translateUi(task, activeSession); }
         catch (error) {
-          if (stopped) break;
+          if (session !== activeSession) return;
           if (location.href !== pageUrl || !validUi(task) || task.read() !== original) { schedule(); continue; }
           failedUi.set(task.target, { task, original, pageUrl, changed: error.status === 409 && error.message });
           consecutiveErrors++;
@@ -460,7 +480,7 @@
           throw Object.assign(new Error(result?.error || '扩展连接中断，请重新加载扩展并刷新网页。'),
             { status: result?.status });
         }
-        if (stopped) break;
+        if (session !== activeSession) return;
         // Off-screen replies are usable; hidden/folded or changed content is not.
         if (!isDisplayed(element) || !eligible(element)) continue;
         if (prosePageUrl() !== pageUrl || sourceText(element) !== text ||
@@ -472,7 +492,7 @@
         render(element, text, result, pageUrl);
         consecutiveErrors = 0; progress();
       } catch (error) {
-        if (stopped) break;
+        if (session !== activeSession) return;
         if (prosePageUrl() !== pageUrl || !isDisplayed(element) || !eligible(element) ||
             sourceText(element) !== text || buildProseContext(element) !== context) { schedule(); continue; }
         failedProse.set(element, { text, context, pageUrl, changed: error.status === 409 && error.message });
@@ -481,8 +501,9 @@
         progress(error.message + (paused ? ' 点击继续可重试。' : ''));
       }
     }
+    if (session !== activeSession) return;
     running = false;
-    if (!stopped && !paused) progress();
+    if (!paused) progress();
   }
 
   function owned(node) {
@@ -494,16 +515,6 @@
       (record.type !== 'childList' || [...record.addedNodes, ...record.removedNodes].some(node => !owned(node)) ||
        (entries.has(record.target) && entries.get(record.target).box.parentNode !== record.target)))) schedule();
   });
-  mutations.observe(document.body, { subtree: true, childList: true, characterData: true,
-    attributes: true, attributeFilter: ['hidden', 'open', 'class', 'style', 'aria-hidden', 'aria-expanded'] });
-  document.addEventListener('scroll', schedule, { passive: true, capture: true });
-  document.addEventListener('toggle', schedule, true);
-  document.addEventListener('change', schedule, true);
-  document.addEventListener('input', schedule, true);
-  document.addEventListener('visibilitychange', schedule);
-  window.addEventListener('resize', schedule);
-  window.navigation?.addEventListener('currententrychange', schedule);
-
   function retryFailures() {
     failedProse.clear(); failedUi.clear(); consecutiveErrors = 0;
     paused = false; clearTimeout(scanTimer); scan(); progress();
@@ -545,8 +556,10 @@
   });
   launcher.addEventListener('pointerup', () => { drag = null; });
   launcher.addEventListener('pointercancel', () => { drag = null; wasDragged = true; });
-  launcher.addEventListener('click', () => {
+  launcher.addEventListener('click', event => {
+    if (!event.isTrusted) return;
     if (wasDragged) { wasDragged = false; return; }
+    if (!session) { start(); return; }
     setPanel(panel.hidden);
     if (launcher.style.left) { const rect = launcher.getBoundingClientRect(); positionBall(rect.left, rect.top); }
   });
@@ -556,7 +569,10 @@
   window.addEventListener('resize', keepBallInBounds);
   $('#close').onclick = () => { setPanel(false); };
   $('#restore').onclick = () => {
-    stopped = true; clearTimeout(scanTimer); mutations.disconnect(); viewportObserver.disconnect();
+    session = null;
+    running = paused = only = false;
+    consecutiveErrors = 0;
+    clearTimeout(scanTimer); mutations.disconnect(); viewportObserver.disconnect();
     document.removeEventListener('scroll', schedule, true);
     document.removeEventListener('toggle', schedule, true);
     document.removeEventListener('change', schedule, true);
@@ -564,11 +580,40 @@
     document.removeEventListener('visibilitychange', schedule);
     window.removeEventListener('resize', schedule);
     window.navigation?.removeEventListener('currententrychange', schedule);
-    window.removeEventListener('resize', keepBallInBounds);
     for (const [element, record] of entries) forget(element, record);
     for (const record of uiEntries.values()) restoreUi(record);
-    observed.clear(); failedProse.clear(); failedUi.clear(); pending = []; uiPending = []; host.remove(); sheet.remove(); delete globalThis.__evolingua;
+    observed.clear(); failedProse.clear(); failedUi.clear(); pending = []; uiPending = [];
+    sheet.remove();
+    $('#toggle').textContent = '仅译文';
+    launcher.setAttribute('aria-label', '开始整页翻译');
+    launcher.title = '点击开始整页翻译，拖动调整位置';
+    setPanel(false);
   };
-  globalThis.__evolingua = { show() { setPanel(true); keepBallInBounds(); schedule(); } };
-  scan();
-})();
+  function start() {
+    setPanel(true); keepBallInBounds();
+    if (session) { schedule(); return; }
+    session = {};
+    launcher.setAttribute('aria-label', '展开或收起翻译面板');
+    launcher.title = '点击展开或收起，拖动调整位置';
+    document.documentElement.append(sheet);
+    mutations.observe(document.body, { subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ['hidden', 'open', 'class', 'style', 'aria-hidden', 'aria-expanded'] });
+    document.addEventListener('scroll', schedule, { passive: true, capture: true });
+    document.addEventListener('toggle', schedule, true);
+    document.addEventListener('change', schedule, true);
+    document.addEventListener('input', schedule, true);
+    document.addEventListener('visibilitychange', schedule);
+    window.addEventListener('resize', schedule);
+    window.navigation?.addEventListener('currententrychange', schedule);
+    scan();
+  }
+  return {
+    start,
+    disposeIfIdle() {
+      if (session) return false;
+      window.removeEventListener('resize', keepBallInBounds);
+      host.remove();
+      return true;
+    }
+  };
+});

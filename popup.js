@@ -1,5 +1,6 @@
 const status = document.querySelector('#status');
 const selectionButton = document.querySelector('#enableSelection');
+const floatingBall = document.querySelector('#floatingBall');
 let selectionEnabled = false;
 
 async function activePageTarget() {
@@ -37,9 +38,10 @@ async function refreshSelectionButton() {
   }
 }
 
-document.querySelector('#translate').onclick = () => runPageAction(
-  target => chrome.scripting.executeScript({ target, files: ['content.js'] })
-);
+document.querySelector('#translate').onclick = () => runPageAction(async target => {
+  await chrome.scripting.executeScript({ target, files: ['content.js'] });
+  await chrome.scripting.executeScript({ target, func: () => globalThis.__evolingua.start() });
+});
 selectionButton.onclick = async () => {
   selectionButton.disabled = true;
   await runPageAction(target => chrome.scripting.executeScript(selectionEnabled
@@ -49,3 +51,24 @@ selectionButton.onclick = async () => {
 };
 document.querySelector('#dashboard').onclick = () => chrome.runtime.openOptionsPage();
 refreshSelectionButton();
+
+async function updateFloatingBall(message) {
+  const result = await chrome.runtime.sendMessage(message);
+  if (!result?.ok) throw new Error(result?.error || '无法读取悬浮球设置。');
+  floatingBall.checked = result.enabled;
+}
+updateFloatingBall({ type: 'FLOATING_BALL_GET' }).then(() => {
+  floatingBall.disabled = false;
+}).catch(error => { status.textContent = error.message; });
+floatingBall.onchange = async () => {
+  const enabled = floatingBall.checked;
+  floatingBall.disabled = true;
+  try {
+    await updateFloatingBall({ type: 'FLOATING_BALL_SET', enabled });
+  } catch (error) {
+    floatingBall.checked = !enabled;
+    status.textContent = error.message;
+  } finally {
+    floatingBall.disabled = false;
+  }
+};

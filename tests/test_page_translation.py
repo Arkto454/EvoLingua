@@ -102,6 +102,7 @@ class DisplayedPageTests(unittest.TestCase):
 
     def setUp(self):
         self.worker.evaluate("""async () => {
+          await chrome.storage.local.remove('floatingBallEnabled');
           await chrome.storage.local.set({settings:{apiType:'openai',
             baseUrl:'https://model.example.invalid/v1',apiKey:'mock-key-not-real',
             model:'mock-model',target:'简体中文'}});
@@ -134,7 +135,9 @@ class DisplayedPageTests(unittest.TestCase):
     def inject(self):
         self.worker.evaluate("""async url => {
           const tabs=await chrome.tabs.query({});const tab=tabs.find(t=>t.url===url);
-          await chrome.scripting.executeScript({target:{tabId:tab.id},files:['content.js']});
+          const target = {tabId: tab.id};
+          await chrome.scripting.executeScript({target,files:['content.js']});
+          await chrome.scripting.executeScript({target,func: () => globalThis.__evolingua.start()});
         }""", self.page.url)
 
     def calls(self):
@@ -151,6 +154,56 @@ class DisplayedPageTests(unittest.TestCase):
 
     def restore(self):
         self.page.locator("#evolingua-toolbar").get_by_role("button", name="恢复原文", exact=True).click()
+
+    def test_floating_ball_setting_applies_to_existing_and_new_pages_without_translating(self):
+        popup = self.context.new_page()
+        self.addCleanup(popup.close)
+        extension = self.worker.url.split("/")[2]
+        popup.goto(f"chrome-extension://{extension}/popup.html")
+        setting = popup.get_by_role("checkbox", name="在网页上保持悬浮球")
+        expect(setting).not_to_be_checked()
+        expect(self.page.locator("#evolingua-toolbar")).to_have_count(0)
+        setting.check()
+        launcher = self.page.get_by_role("button", name="开始整页翻译")
+        expect(launcher).to_be_visible()
+        self.page.goto(self.base + "floating-ball-next-page")
+        expect(launcher).to_be_visible()
+        self.assertEqual(self.calls(), [])
+        popup.reload()
+        expect(setting).to_be_checked()
+        setting.uncheck()
+        expect(launcher).to_have_count(0)
+
+    def test_restore_keeps_the_ball_and_discards_an_old_response_after_restart(self):
+        text = self.page.locator("#top").inner_text()
+        self.worker.evaluate("""text => {
+            const translate = fetch;
+            let count = 0;
+            globalThis.fetch = async (url, options) => {
+                if (JSON.parse(options.body).text !== text) return translate(url, options);
+                const number = ++count;
+                const response = translate(url, options);
+                if (number === 1) await new Promise(resolve => { globalThis.__releaseOldResult = resolve; });
+                const data = await (await response).json();
+                data.translation = number === 1 ? '上一轮译文' : '新一轮译文';
+                return new Response(JSON.stringify(data), {
+                    status: 200, headers: {'Content-Type': 'application/json'}
+                });
+            };
+        }""", text)
+        self.inject()
+        try:
+            self.wait_sent(text)
+            self.page.locator("#evolingua-toolbar #launcher").evaluate("el => { window.savedBall = el; }")
+            self.restore()
+            self.assertEqual(self.page.locator("#top").inner_text(), text)
+            ball = self.page.get_by_role("button", name="开始整页翻译")
+            self.assertTrue(ball.evaluate("el => el === window.savedBall"))
+            ball.click()
+        finally:
+            self.worker.evaluate("globalThis.__releaseOldResult?.()")
+        expect(self.page.locator("#top .evolingua-translation")).to_have_text("新一轮译文")
+        self.assertEqual(sum(call["text"] == text for call in self.calls()), 2)
 
     def test_reading_feedback_marks_then_retranslates_only_the_selected_result(self):
         self.worker.evaluate("""() => {

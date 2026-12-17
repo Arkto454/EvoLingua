@@ -29,6 +29,7 @@ async function save() {
     // 配置表单可能在另一页，先展示再让浏览器聚焦无效字段。
     location.hash = '#connection';
     nav();
+    if ($('#connectionAdvanced :invalid')) $('#connectionAdvanced').open = true;
     form.reportValidity();
     throw new Error('请完善模型连接配置。');
   }
@@ -43,6 +44,33 @@ function updateConnectionFields() {
   $('#apiKey').required = apiType !== 'ollama';
   $('#apiKey').placeholder = apiType === 'ollama' ? '本机 Ollama 通常不需要 API Key' : '输入当前模型服务的 API Key';
 }
+
+// Invalid fields inside a closed disclosure must become visible before native validation focuses them.
+$('#settingsForm').addEventListener('invalid', event => {
+  if (event.target.closest('#connectionAdvanced')) $('#connectionAdvanced').open = true;
+}, true);
+$('#apiType').addEventListener('change', () => { $('#connectionAdvanced').open = true; });
+$('#target').addEventListener('change', () => { $('#labTarget').value = $('#target').value; });
+$('#labTarget').addEventListener('change', () => {
+  $('#target').value = $('#labTarget').value;
+  $('#target').dispatchEvent(new Event('input', { bubbles: true }));
+});
+function updateSourceCount() {
+  $('#sourceCount').textContent = `${$('#source').value.length.toLocaleString('en-US')} / 5,000`;
+}
+$('#source').addEventListener('input', updateSourceCount);
+updateSourceCount();
+$('#copyResult').onclick = async () => {
+  if (!$('#result').value) { toast('先翻译一段文字，再复制译文。'); return; }
+  try {
+    await navigator.clipboard.writeText($('#result').value);
+    toast('译文已复制。');
+  } catch {
+    $('#result').focus();
+    $('#result').select();
+    toast('译文已选中，请按 Ctrl+C 复制。');
+  }
+};
 
 const backendButton = $('#startBackend');
 const backendStatus = $('#backendStatus');
@@ -128,6 +156,7 @@ $('#showKey').onclick = () => {
   const input = $('#apiKey');
   input.type = input.type === 'password' ? 'text' : 'password';
   $('#showKey').textContent = input.type === 'password' ? '显示' : '隐藏';
+  $('#showKey').setAttribute('aria-pressed', String(input.type === 'text'));
 };
 for (const key of settingFields) $('#' + key).addEventListener('input', () => {
   $('#connectionState').textContent = '配置已修改 · 尚未测试';
@@ -139,14 +168,19 @@ $('#test').onclick = event => action(event.currentTarget, async () => {
   catch (error) { $('#connectionState').textContent = '连接测试失败'; throw error; }
 });
 $('#translate').onclick = event => action(event.currentTarget, async () => {
+  const button = event.currentTarget;
   try {
+    if (!$('#source').value.trim()) throw new Error('请先输入需要翻译的文字。');
     await save();
+    button.textContent = '翻译中…';
+    button.setAttribute('aria-busy', 'true');
     $('#result').value = '';
     $('#resultSource').textContent = '翻译中…';
     const result = await send({ type: 'TRANSLATE', text: $('#source').value.trim() });
     $('#result').value = result.translation;
     $('#resultSource').textContent = '翻译完成';
   } catch (error) { $('#resultSource').textContent = '翻译失败'; throw error; }
+  finally { button.textContent = '开始翻译'; button.removeAttribute('aria-busy'); }
 });
 function updateSummary(settings) {
   $('#summaryProvider').textContent = $('#apiType option[value="' + settings.apiType + '"]').textContent;
@@ -627,14 +661,13 @@ $('#previousFeedbackPage').onclick = () => loadFeedback(feedbackList.page - 1);
 $('#nextFeedbackPage').onclick = () => loadFeedback(feedbackList.page + 1);
 
 const routes = {
-  '#overview': { page: 'home', title: '首页' },
+  '#overview': { page: 'home', title: '阅读概览' },
+  '#lab': { page: 'lab', title: '文本试译' },
   '#connection': { page: 'connection', title: '模型连接' },
   '#cache': { page: 'cache', title: '缓存管理' },
   '#preferences': { page: 'preferences', title: '用户术语' },
   '#learning': { page: 'learning', title: '自动记忆' },
-  '#feedback': { page: 'feedback', title: '译文反馈' },
-  // 保留旧的试译链接，将它定位到首页中的工作台。
-  '#lab': { page: 'home', title: '首页' }
+  '#feedback': { page: 'feedback', title: '译文反馈' }
 };
 function nav() {
   const route = Object.hasOwn(routes, location.hash) ? routes[location.hash] : routes['#overview'];
@@ -642,15 +675,14 @@ function nav() {
     page.hidden = page.dataset.page !== route.page;
   }
   for (const link of document.querySelectorAll('nav a')) {
-    const active = routes[link.hash].page === route.page;
+    const active = routes[link.hash]?.page === route.page;
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   $('#pageTitle').textContent = route.title;
   document.title = 'EvoLingua · ' + route.title;
-  if (location.hash === '#lab') $('#lab').scrollIntoView({ behavior: 'instant' });
-  else window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   if (route.page === 'cache') loadCache();
   if (route.page === 'preferences') loadPreferences();
   if (route.page === 'learning') runLearningAction();
@@ -676,6 +708,7 @@ controls.forEach(button => button.disabled = true);
 send({ type: 'STATE' }).then(data => {
   for (const key of settingFields) $('#' + key).value = data.settings[key];
   updateConnectionFields();
+  $('#labTarget').value = data.settings.target;
   updateSummary(data.settings);
 }).catch(error => {
   for (const id of ['summaryProvider', 'summaryModel', 'summaryTarget']) $('#' + id).textContent = '读取失败';

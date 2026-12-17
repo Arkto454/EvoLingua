@@ -1,1 +1,16 @@
-<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><link rel="stylesheet" href="ui.css"><body class="popup"><div class="brand">EvoLingua</div><h2>让阅读，跨越语言。</h2><p class="muted">保留原文，逐段读懂。</p><div class="notice">整页翻译会发送已展示、滚动可达的文字。划词翻译会发送选中的文字，并可附带附近的段内上下文。</div><button id="translate" class="primary">翻译当前页面 ↗</button><button id="enableSelection" type="button" class="secondary" disabled>启用划词翻译</button><button id="dashboard" class="secondary">打开 Dashboard</button><p id="status" role="status" class="muted"></p><script src="popup.js"></script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light"><title>EvoLingua · 阅读助手</title><link rel="stylesheet" href="ui.css"></head>
+<body class="popup">
+  <header><a class="brand" href="dashboard.html" target="_blank" rel="noopener"><span class="brand-mark" aria-hidden="true"><span></span><span></span></span>EvoLingua</a></header>
+  <main class="popup-content">
+    <h1>眼前的世界，<br>读得更近。</h1>
+    <p class="popup-description">保留原文，逐段读懂当前网页。</p>
+    <div class="popup-actions"><button id="translate" type="button" class="primary">翻译当前页面</button><button id="enableSelection" type="button" class="secondary" disabled>启用划词翻译</button><button id="dashboard" type="button" class="text-button">打开阅读工作台 <span aria-hidden="true">›</span></button></div>
+    <label class="cache-switch floating-ball-setting"><input id="floatingBall" type="checkbox" disabled>在网页上保持悬浮球</label>
+    <p id="status" role="status" class="popup-status"></p>
+    <p class="popup-notice">整页翻译会发送已展示、滚动可达的文字。划词翻译会发送选中文字，并可附带附近段落的上下文。</p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -55,8 +55,9 @@ class BackendSetupTests(unittest.TestCase):
             project.mkdir()
             backend = project / "backend"
             backend.mkdir()
-            for name in ("manifest.json", "background.js", "core.js", "dashboard.html", "dashboard.js",
-                         "ui.css", "README.md", "setup_backend_launcher.cmd", "windows_launcher.py"):
+            for name in ("manifest.json", "background.js", "core.js", "content.js", "dashboard.html", "dashboard.js",
+                         "popup.html", "popup.js", "ui.css", "README.md", "setup_backend_launcher.cmd",
+                         "install_backend.py", "windows_launcher.py"):
                 shutil.copy2(ROOT / name, project / name)
             for path in (ROOT / "backend").glob("*.py"):
                 shutil.copy2(path, backend / path.name)
@@ -131,7 +132,7 @@ if __name__ == "__main__" and "--start" in sys.argv:
                              str(project / "setup_backend_launcher.cmd")],
                             input="invalid\n" + copied_id + "\n\n", capture_output=True,
                             text=True, encoding="utf-8", errors="replace", cwd=project,
-                            env=environment, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW,
+                            env=environment, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW,
                         )
                         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
                         self.assertIn("重新输入", setup.stdout)

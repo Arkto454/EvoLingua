@@ -17,24 +17,27 @@
   style.textContent = `
     [hidden] { display: none !important; }
     button {
-      padding: 7px 12px; border: 0; border-radius: 8px;
-      background: #245b44; color: white; cursor: pointer;
-      font: 600 13px/1.4 system-ui, sans-serif;
+      padding: 9px 15px; border: 0; border-radius: 99px;
+      background: #0071e3; color: white; cursor: pointer;
+      font: 500 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
     }
-    button:focus-visible { outline: 2px solid #83ad93; outline-offset: 2px; }
-    .entry { white-space: nowrap; box-shadow: 0 3px 12px #0003; }
+    button:focus-visible { outline: 3px solid #0071e3; outline-offset: 3px; }
+    button:disabled { opacity: .55; cursor: default; }
+    .entry { white-space: nowrap; box-shadow: 0 4px 16px #1d1d1f20; }
     section {
       box-sizing: border-box; width: min(360px, calc(100vw - 16px));
       max-height: min(440px, calc(100vh - 16px)); overflow: auto;
-      padding: 12px 14px; border: 1px solid #dce5dd; border-radius: 12px;
-      background: #fcfdf9; color: #20372d; box-shadow: 0 4px 20px #0003;
-      font: 14px/1.6 system-ui, sans-serif;
+      padding: 20px; border: 1px solid #dedee4; border-radius: 20px;
+      background: #fff; color: #1d1d1f; color-scheme: light; box-shadow: 0 12px 40px #1d1d1f20;
+      font: 14px/1.8 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
     }
     header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .close { padding: 5px 8px; background: #e8efe3; color: #245b44; }
-    h3 { margin: 8px 0 4px; font-size: 12px; color: #526b5b; }
+    .close { padding: 6px 12px; background: #f5f5f7; color: #515158; }
+    h3 { margin: 18px 0 7px; font-size: 11px; font-weight: 400; color: #68686e; }
     p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .result-action { margin-top: 8px; }
+    .translation { border-left: 2px solid #0071e3; padding-left: 12px; }
+    .result-action { margin-top: 14px; }
+    @media (pointer: coarse) { button { min-height: 44px; } }
   `;
   const button = document.createElement('button');
   button.type = 'button';

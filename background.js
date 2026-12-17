@@ -27,6 +27,18 @@ async function settings() {
   // Missing fields in older installations keep their original DeepSeek connection.
   return Object.fromEntries(Object.keys(DEFAULTS).map(key => [key, data.settings?.[key] ?? DEFAULTS[key]]));
 }
+async function setFloatingBall(enabled) {
+  await chrome.storage.local.set({ floatingBallEnabled: enabled });
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.filter(tab => tab.id != null && /^https?:\/\//.test(tab.url || '')).map(async tab => {
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: 'FLOATING_BALL_CHANGED', enabled }, { frameId: 0 });
+    } catch {
+      if (enabled) await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+    }
+  }));
+  return { enabled };
+}
 async function getPageScope(sender) {
   if (!sender.tab || sender.frameId !== 0) return null;
 
@@ -200,6 +212,10 @@ async function dispatch(message, sender) {
   const selectionRequest = message.type === 'TRANSLATE_SELECTION';
   const webDocument = sender.tab && sender.frameId === 0 &&
     /^https?:\/\//.test(sender.url || '') && sender.url.length <= 4096;
+  if (message.type === 'FLOATING_BALL_GET' && (trusted || webDocument)) {
+    const { floatingBallEnabled } = await chrome.storage.local.get('floatingBallEnabled');
+    return { enabled: floatingBallEnabled === true };
+  }
   if (message.type === 'TRANSLATION_MARK_INACCURATE') {
     if (!webDocument) throw new Error('请从网页译文提交反馈。');
     const data = await requestManagement('POST', '/feedback/inaccurate', {
@@ -233,6 +249,10 @@ async function dispatch(message, sender) {
     return { data };
   }
   if (message.type === 'STATE') return { settings: await settings() }; //拿到当前的设置
+  if (message.type === 'FLOATING_BALL_SET') {
+    if (typeof message.enabled !== 'boolean') throw new Error('悬浮球开关状态无效。');
+    return setFloatingBall(message.enabled);
+  }
   if (message.type === 'SAVE') {
     const value = message.settings;
     const apiType = value?.apiType ?? DEFAULTS.apiType;
@@ -274,7 +294,7 @@ async function dispatch(message, sender) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const isManagementRequest = cacheRequests.has(message?.type) ||
     preferenceMethods.has(message?.type) || learningMethods.has(message?.type) || feedbackRequests.has(message?.type) ||
-    message?.type === 'TRANSLATION_MARK_INACCURATE';
+    ['TRANSLATION_MARK_INACCURATE', 'FLOATING_BALL_GET', 'FLOATING_BALL_SET'].includes(message?.type);
   const run = () => dispatch(message, sender);
   const work = (isManagementRequest ? managementQueue : queue).then(run, run);
   if (isManagementRequest) {
